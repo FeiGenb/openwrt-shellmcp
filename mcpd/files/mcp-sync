@@ -1,0 +1,765 @@
+#!/bin/sh
+# mcp-sync - download, validate and apply ACL rule libraries and hint libraries
+# from configured repositories.
+# mcp-sync - 从配置好的仓库下载、校验并应用 ACL 规则库与 Hint 库。
+#
+# [Why a shell script and not an MCP tool / 为何是 shell 脚本而不是 MCP 工具]
+# Applying a library writes under /usr/share/mcp/acl/auto/ or hints/auto/,
+# directories an AI client must never be able to write by itself. Unattended
+# syncing is an operator policy (what to fetch, from where, with what token);
+# mcpd only reads what is already on disk.
+# 应用规则库会写 /usr/share/mcp/acl/auto/ 或 hints/auto/,这两个目录绝不能由 AI
+# 客户端自行写入。无人值守同步是运维策略(取什么、从哪取、用什么令牌),mcpd 只
+# 读取已经落盘的文件。
+#
+# [Usage / 用法]
+#   mcp-sync                 sync every *.conf in $MCP_SYNC_CONF_DIR
+#   mcp-sync --all           same as no arguments
+#   mcp-sync <file.conf>...  sync only the named config files
+#   mcp-sync --list          list configured sources (never prints tokens)
+#   mcp-sync --preview <file.conf> <destdir>  fetch+validate only, copy files to destdir
+#   mcp-sync --resolve-url <URL>  print how a repository page URL is resolved
+#   mcp-sync --daemon        sync periodically (interval in $MCP_SYNC_CONF)
+#   mcp-sync --help          show this help
+#
+# [Config format / 配置格式] Each *.conf under /etc/mcpd/sync.d/ holds simple
+# KEY=VALUE lines (not shell-sourced, so a mistake cannot execute commands):
+#   KIND=acl|hints
+#   NAME=<library name>            (default: config file basename)
+#   URL=<repository page URL, archive URL, file:// URL or local path>
+#   SHA256=<optional hex digest of the downloaded archive>
+#   ENABLED=1|0                    (default 1; 0 is skipped by --all/daemon)
+#   TOKEN=<optional literal token>         (prefer TOKEN_FILE)
+#   TOKEN_FILE=<optional root-only file containing the token>
+# Archive URLs are fetched unchanged. Repository page URLs are rewritten per
+# provider (github.com / gitlab.com / gitee.com / Forgejo-Gitea fallback):
+#   Forgejo/Gitea  https://host/OWNER/REPO
+#     -> https://host/api/v1/repos/OWNER/REPO/archive/main.tar.gz
+#   GitHub         https://github.com/OWNER/REPO
+#     -> https://api.github.com/repos/OWNER/REPO/tarball/HEAD
+#   GitLab         https://gitlab.com/GROUP/REPO
+#     -> https://gitlab.com/api/v4/projects/GROUP%2FREPO/repository/archive.tar.gz
+#   Gitee          https://gitee.com/OWNER/REPO
+#     -> https://gitee.com/OWNER/REPO/repository/archive/HEAD.tar.gz
+# GitHub Enterprise hosts (github.*) use /api/v3; GitLab hosts (gitlab.*) use
+# /api/v4. Any other self-hosted forge that is not Forgejo/Gitea-compatible
+# should be given a direct archive URL. GitHub/Gitee/Forgejo use the
+# Authorization: token header; GitLab uses PRIVATE-TOKEN.
+# Private repositories: create a read-only access token and store it in a
+# root-owned 0600 file; it is sent in the Authorization header, never written
+# into a URL, config file or log line (the curl path passes the header through
+# stdin so it is not visible in the process argument list either).
+# 每个 *.conf 是一行一个 KEY=VALUE(不被 shell source,写错也不会执行命令)。
+# 归档地址原样下载;仓库网页地址按托管平台改写:Forgejo/Gitea 走 main 分支
+# API 归档,GitHub 走 api.github.com/repos/.../tarball/HEAD,GitLab 走
+# /api/v4/projects/<URL编码路径>/repository/archive.tar.gz(默认分支),
+# Gitee 走仓库页的 HEAD 归档地址。GitHub Enterprise(github.*)用 /api/v3,
+# GitLab 自部署(gitlab.*)用 /api/v4;其它自部署且非 Forgejo/Gitea 兼容的
+# 平台请直接填写归档直链。GitHub/Gitee/Forgejo 用 Authorization: token 头,
+# GitLab 用 PRIVATE-TOKEN 头。
+# 私有仓库:创建一个只读访问令牌,存进 root 所有、权限 0600 的文件;令牌通过
+# Authorization 头发送,绝不写入 URL、配置文件或日志(curl 路径通过 stdin 传配置,
+# 也不会出现在进程参数列表)。
+
+
+# [Package-aware filtering / 按软件包过滤]
+# A library repository may carry a root requires.conf; each line names a
+# path glob and one or more packages that must all be installed on this device
+# for the matching files to be kept ("<path-glob> <package> [package ...]").
+# Unlisted files are generic and always kept. mcp-sync reads the apk database
+# (/lib/apk/db/installed) or the opkg status file (/usr/lib/opkg/status), unless
+# MCP_INSTALLED_PACKAGES_FILE points at a test/custom package list or database.
+# If no package database is available the filter warns and keeps every file.
+# requires.conf itself is removed before the validated tree is installed.
+# 规则库仓库根目录可以带 requires.conf:每行是路径通配符和若干软件包名(必须全部
+# 已安装才保留匹配的文件,格式 "<path-glob> <package> [package ...]");未列出的
+# 文件是通用文件,始终保留。mcp-sync 读取 apk 数据库(/lib/apk/db/installed)或
+# opkg 状态文件(/usr/lib/opkg/status),也可用 MCP_INSTALLED_PACKAGES_FILE 指向
+# 测试/自定义软件包列表或数据库。找不到数据库时会警告并保留全部文件。
+# requires.conf 本身在安装前移除,不进入 /usr/share/mcp。
+
+set -eu
+
+ACL_ROOT="${MCP_ACL_ROOT:-/usr/share/mcp/acl}"
+HINTS_ROOT="${MCP_HINTS_ROOT:-/usr/share/mcp/hints}"
+SYNC_CONF_DIR="${MCP_SYNC_CONF_DIR:-/etc/mcpd/sync.d}"
+SYNC_CONF="${MCP_SYNC_CONF:-/etc/mcpd/sync.conf}"
+MCPD_BIN="${MCPD_BIN:-/usr/sbin/mcpd}"
+TAB="$(printf '\t')"
+
+usage() {
+	cat <<EOF
+usage: mcp-sync [--all | <file.conf>... | --list | --preview <conf> <dest> | --resolve-url <URL> | --daemon | --help]
+
+  (no args) / --all   download and apply every *.conf in $SYNC_CONF_DIR
+  <file.conf>...      download and apply only the named config files
+  --list              list configured sources (tokens are never printed)
+  --preview <conf> <dest>
+                      download and validate only; copy rule files into <dest>
+  --resolve-url <URL> print how a repository page URL is resolved (no network)
+  --daemon            sync immediately, then every SYNC_INTERVAL seconds
+  --help              show this help
+
+Config directory: $SYNC_CONF_DIR
+ACL root:         $ACL_ROOT
+Hints root:       $HINTS_ROOT
+EOF
+}
+
+die() {
+	echo "mcp-sync: $*" >&2
+	exit 1
+}
+
+log() {
+	echo "mcp-sync: $*"
+}
+
+trim() {
+	printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+# A library name becomes a directory name under auto/, so anything that could
+# escape that directory or confuse the loader is refused.
+# 库名会成为 auto/ 下的目录名,因此任何可能越出该目录或干扰加载器的名字一律拒绝。
+valid_name() {
+	case "$1" in
+	''|.|..) return 1 ;;
+	*[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	return 0
+}
+
+# Parse a trusted, root-owned KEY=VALUE config without sourcing it.
+# 解析 root 所有的 KEY=VALUE 配置,不 source。
+load_conf() {
+	conf="$1"
+	C_KIND=""
+	C_NAME=""
+	C_URL=""
+	C_SHA256=""
+	C_TOKEN=""
+	C_TOKEN_FILE=""
+	C_ENABLED="1"
+	lineno=0
+	while IFS= read -r raw || [ -n "$raw" ]; do
+		lineno=$((lineno + 1))
+		raw="$(trim "$raw")"
+		case "$raw" in
+		''|\#*) continue ;;
+		esac
+		case "$raw" in
+		*=*) ;;
+		*) die "$conf:$lineno: expected KEY=VALUE" ;;
+		esac
+		key="$(trim "${raw%%=*}")"
+		val="$(trim "${raw#*=}")"
+		case "$key" in
+		KIND) C_KIND="$val" ;;
+		NAME) C_NAME="$val" ;;
+		URL) C_URL="$val" ;;
+		SHA256) C_SHA256="$val" ;;
+		TOKEN) C_TOKEN="$val" ;;
+		TOKEN_FILE) C_TOKEN_FILE="$val" ;;
+		ENABLED) C_ENABLED="$val" ;;
+		*) die "$conf:$lineno: unknown key '$key'" ;;
+		esac
+	done < "$conf"
+
+	[ -n "$C_NAME" ] || C_NAME="$(basename "$conf" .conf)"
+	valid_name "$C_NAME" || die "$conf: invalid library name '$C_NAME'"
+	[ -n "$C_KIND" ] || die "$conf: missing KIND (acl or hints)"
+	case "$C_KIND" in
+	acl|hints) ;;
+	*) die "$conf: KIND must be 'acl' or 'hints', got '$C_KIND'" ;;
+	esac
+	case "$C_ENABLED" in
+	1|true|yes) C_ENABLED=1 ;;
+	0|false|no) C_ENABLED=0 ;;
+	*) die "$conf: ENABLED must be 0 or 1, got '$C_ENABLED'" ;;
+	esac
+	[ -n "$C_URL" ] || die "$conf: missing URL"
+}
+
+# Resolve a repository page URL to a provider-specific archive URL.
+# Sets RESOLVED_URL and RESOLVED_AUTH_NAME (Authorization or PRIVATE-TOKEN).
+# 把仓库网页地址解析成对应平台的归档地址;设置 RESOLVED_URL 与令牌头名称。
+resolve_url() {
+	u="$1"
+	RESOLVED_URL="$u"
+	RESOLVED_AUTH_NAME="Authorization"
+	case "$u" in
+	file://*|/*|./*) return 0 ;;
+	esac
+	while :; do
+		stripped="${u%/}"
+		[ "$stripped" = "$u" ] && break
+		u="$stripped"
+	done
+	case "$u" in
+	*.git) u="${u%.git}" ;;
+	esac
+	case "$u" in
+	*.tar.gz|*.tgz|*.tar|*.zip) RESOLVED_URL="$u"; return 0 ;;
+	esac
+	rest="${u#*://}"
+	[ "$rest" != "$u" ] || return 0
+	scheme="${u%%://*}"
+	[ "$scheme" = "http" ] || [ "$scheme" = "https" ] || return 0
+	host="${rest%%/*}"
+	[ "$host" != "$rest" ] || return 0
+	path="${rest#*/}"
+	while :; do
+		path="${path#/}"
+		stripped="${path%/}"
+		[ "$stripped" = "$path" ] && break
+		path="$stripped"
+	done
+	case "$path" in
+	?*/*) ;;
+	*) return 0 ;;
+	esac
+	host_lc="$(printf '%s' "$host" | tr 'A-Z' 'a-z')"
+	host_name="${host_lc%%:*}"
+	case "$host_name" in
+	github.com|www.github.com)
+		case "${path#*/}" in
+		*/*) return 0 ;;
+		esac
+		RESOLVED_URL="https://api.github.com/repos/$path/tarball/HEAD"
+		;;
+	github.*)
+		case "${path#*/}" in
+		*/*) return 0 ;;
+		esac
+		RESOLVED_URL="https://$host/api/v3/repos/$path/tarball/HEAD"
+		;;
+	gitlab.com|www.gitlab.com|gitlab.*)
+		encoded="$(printf '%s' "$path" | sed 's#/#%2F#g')"
+		RESOLVED_URL="https://$host/api/v4/projects/$encoded/repository/archive.tar.gz"
+		RESOLVED_AUTH_NAME="PRIVATE-TOKEN"
+		;;
+	gitee.com|www.gitee.com)
+		case "${path#*/}" in
+		*/*) return 0 ;;
+		esac
+		RESOLVED_URL="https://gitee.com/$path/repository/archive/HEAD.tar.gz"
+		;;
+	*)
+		owner="${path%%/*}"
+		repo="${path#*/}"
+		case "$repo" in
+		*/*) return 0 ;;
+		esac
+		RESOLVED_URL="$scheme://$host/api/v1/repos/$owner/$repo/archive/main.tar.gz"
+		;;
+	esac
+}
+
+# Refuse a token file that other users could read; OpenWrt is root-heavy, but
+# a 0644 file is still an avoidable mistake. Ownership is checked only when
+# running as root so non-root test runs on a workstation remain possible.
+# 拒绝组/其他用户可读的令牌文件;OpenWrt 以 root 为主,但 0644 仍是可避免的
+# 疏忽。仅当以 root 运行时检查属主,方便工作站上的非 root 测试。
+check_token_file() {
+	path="$1"
+	[ -r "$path" ] || die "$C_NAME: token file not readable: $path"
+	set -- $(ls -ln "$path" 2>/dev/null) || die "$C_NAME: cannot stat token file: $path"
+	[ "${1:-}" = "-rw-------" ] || \
+		die "$C_NAME: token file must be mode 0600: $path"
+	if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && [ "${3:-}" != "0" ]; then
+		die "$C_NAME: token file must be owned by root: $path"
+	fi
+}
+
+fetch_to() {
+	url="$1"
+	out="$2"
+	token="$3"
+	auth_name="$4"
+
+	if [ -n "$token" ]; then
+		case "$auth_name" in
+		PRIVATE-TOKEN) header_value="$token" ;;
+		*) header_value="token $token" ;;
+		esac
+	fi
+
+	case "$url" in
+	file://*)
+		cp "${url#file://}" "$out" || return 1
+		return 0
+		;;
+	/*|./*)
+		cp "$url" "$out" || return 1
+		return 0
+		;;
+	esac
+
+	if command -v curl >/dev/null 2>&1; then
+		if [ -n "$token" ]; then
+			# [意图] Feed the auth header through stdin config (-K -) so the token
+			# never shows up in /proc/*/cmdline. / 通过 stdin 配置文件传认证头,
+			# 令牌不出现在进程参数里。
+			escaped="$(printf '%s' "$header_value" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+			printf 'header = "%s: %s"\n' "$auth_name" "$escaped" | \
+				curl -fsSL --connect-timeout 15 --max-time 180 \
+					-K - -o "$out" "$url"
+		else
+			curl -fsSL --connect-timeout 15 --max-time 180 \
+				-o "$out" "$url"
+		fi
+	elif command -v uclient-fetch >/dev/null 2>&1; then
+		if [ -n "$token" ]; then
+			uclient-fetch -q --timeout=60 \
+				--header="$auth_name: $header_value" \
+				-O "$out" "$url"
+		else
+			uclient-fetch -q --timeout=60 -O "$out" "$url"
+		fi
+	elif command -v wget >/dev/null 2>&1; then
+		if [ -n "$token" ]; then
+			wget -q --timeout=60 \
+				--header="$auth_name: $header_value" \
+				-O "$out" "$url"
+		else
+			wget -q --timeout=60 -O "$out" "$url"
+		fi
+	else
+		die "no download tool found (need curl, uclient-fetch or wget)"
+	fi
+}
+
+reload_mcpd() {
+	if command -v ubus >/dev/null 2>&1; then
+		ubus call mcpd reload >/dev/null 2>&1 || \
+			echo "mcp-sync: note: ubus call mcpd reload failed (is mcpd running?)" >&2
+	fi
+}
+
+# Fill PKGS_KNOWN/PKGS_SOURCE/PKGS_COUNT/PKGS_SPACE from the device package
+# database (or the explicit test override). A missing database is non-fatal:
+# PKGS_KNOWN stays 0 and callers keep every file instead of guessing.
+# 从设备软件包数据库(或测试覆盖文件)填充安装包集合。数据库缺失不致命:
+# PKGS_KNOWN 保持 0,调用方保留全部文件而不是猜测。
+detect_installed_packages() {
+	PKGS_KNOWN=0
+	PKGS_SOURCE=""
+	PKGS_COUNT=0
+	PKGS_SPACE=" "
+	pkgfile="${MCP_INSTALLED_PACKAGES_FILE:-}"
+	if [ -n "$pkgfile" ]; then
+		[ -r "$pkgfile" ] || die "$C_NAME: installed package file not readable: $pkgfile"
+	elif [ -r /lib/apk/db/installed ]; then
+		pkgfile=/lib/apk/db/installed
+	elif [ -r /usr/lib/opkg/status ]; then
+		pkgfile=/usr/lib/opkg/status
+	else
+		log "$C_NAME: warning: no installed package database found; keeping all files"
+		return 0
+	fi
+	if grep -q '^P:' "$pkgfile" 2>/dev/null; then
+		# apk installed DB: P: is the package name, p: lists provides.
+		PKGS_LIST="$(awk '
+			/^P:/ { print substr($0, 3); next }
+			/^p:/ {
+				n = split(substr($0, 3), a, /[ \t]+/)
+				for (i = 1; i <= n; i++)
+					if (a[i] != "")
+						print a[i]
+			}
+		' "$pkgfile")"
+	elif grep -q '^Package:' "$pkgfile" 2>/dev/null; then
+		# opkg status file: Package: plus comma/space separated Provides:.
+		PKGS_LIST="$(awk '
+			/^Package:/ { sub(/^Package:[ \t]*/, ""); print; next }
+			/^Provides:/ {
+				s = $0
+				sub(/^Provides:[ \t]*/, "", s)
+				n = split(s, a, /[, \t]+/)
+				for (i = 1; i <= n; i++)
+					if (a[i] != "")
+						print a[i]
+			}
+		' "$pkgfile")"
+	else
+		# Plain list/database supplied for tests or custom images.
+		PKGS_LIST="$(sed 's/#.*//' "$pkgfile" | tr -s ' \t\r\n' '\n' | sed '/^$/d')"
+	fi
+	PKGS_SPACE=" $(printf '%s\n' "$PKGS_LIST" | sort -u | tr '\n' ' ') "
+	PKGS_COUNT="$(printf '%s\n' "$PKGS_LIST" | sed '/^$/d' | wc -l | tr -d ' ')"
+	PKGS_KNOWN=1
+	PKGS_SOURCE="$pkgfile"
+	log "$C_NAME: detected $PKGS_COUNT installed package name(s) from $PKGS_SOURCE"
+}
+
+pkg_installed() {
+	case "$PKGS_SPACE" in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
+# Delete candidate rule/hint files matching a manifest requirement whose
+# packages are not installed. Unlisted files stay; a malformed manifest aborts
+# the sync so a bad requirement edit cannot silently drop security rules.
+# 删除命中 requires.conf 且所需软件包未安装的候选规则/hint 文件;未列出的文件保留。
+# 畸形清单会中止同步,避免有问题的需求编辑悄悄丢掉安全规则。
+filter_by_packages() {
+	req="$SYNC_SRC/requires.conf"
+	map="$SYNC_WORK/requires.map"
+	awk '
+		{
+			line = $0
+			sub(/#.*/, "", line)
+			gsub(/^[ \t]+|[ \t]+$/, "", line)
+			if (line == "") next
+			n = split(line, f, /[ \t]+/)
+			if (n < 2) {
+				print "requires.conf line " NR ": expected <path-glob> <package>..." > "/dev/stderr"
+				bad = 1
+				exit 1
+			}
+			rest = f[2]
+			for (i = 3; i <= n; i++)
+				rest = rest " " f[i]
+			print f[1] "\t" rest
+		}
+		END { if (bad) exit 1 }
+	' "$req" > "$map" || die "$C_NAME: invalid requires.conf"
+
+	while IFS="$TAB" read -r pat pkgs; do
+		for p in $pkgs; do
+			case "$p" in
+			''|*[!A-Za-z0-9._+-]*) die "$C_NAME: requires.conf: invalid package name '$p'" ;;
+			esac
+		done
+	done < "$map"
+
+	detect_installed_packages
+	if [ "$PKGS_KNOWN" != "1" ]; then
+		rm -f "$req"
+		return 0
+	fi
+
+	list="$SYNC_WORK/candidates.txt"
+	if [ "$C_KIND" = "acl" ]; then
+		find "$SYNC_SRC" -type f \( -name '*.acl' -o -name '*.json' \) > "$list"
+	else
+		find "$SYNC_SRC" -type f -name '*.json' > "$list"
+	fi
+	total="$(wc -l < "$list" | tr -d ' ')"
+	kept=0
+	skipped=0
+	while IFS= read -r f; do
+		rel="${f#"$SYNC_SRC"/}"
+		keep=1
+		missing=""
+		while IFS="$TAB" read -r pat pkgs; do
+			case "$rel" in
+			$pat)
+				for p in $pkgs; do
+					if ! pkg_installed "$p"; then
+						keep=0
+						missing="$p"
+						break
+					fi
+				done
+				;;
+			esac
+			[ "$keep" = "1" ] || break
+		done < "$map"
+		if [ "$keep" = "1" ]; then
+			kept=$((kept + 1))
+		else
+			rm -f "$f"
+			skipped=$((skipped + 1))
+			log "$C_NAME: skip $rel (missing installed package: $missing)"
+		fi
+	done < "$list"
+	rm -f "$req"
+	log "$C_NAME: kept $kept of $total file(s) after installed-package filtering (skipped $skipped)"
+	SYNC_FILES="$kept"
+}
+
+# [Why validation before install / 为什么先校验再安装] A synced repository is
+# applied by a script, not by a human reading every file. Delegating to mcpd's
+# dry-run modes makes "validated" mean the same parser that will load the files
+# at runtime accepts them. If validation fails, the previously installed copy
+# stays in place.
+# 同步来的仓库由脚本应用,而不是由人逐个读文件。调用 mcpd 的干跑模式让"校验通过"
+# 等价于运行时同一个解析器接受它。校验失败时,原先安装的副本原样保留。
+# [用途] Common download -> verify -> extract -> validate step shared by sync
+# and preview. Sets SYNC_WORK and SYNC_SRC; the caller owns cleanup via EXIT trap.
+# 同步与预览共用的下载/校验/解压/校验步骤;设置 SYNC_WORK 与 SYNC_SRC,
+# 清理由调用方的 EXIT trap 负责。
+prepare_library() {
+	work_parent="$1"
+	SYNC_WORK="$(mktemp -d "$work_parent/.sync.XXXXXX")" || \
+		die "cannot create staging directory in $work_parent"
+	archive="$SYNC_WORK/archive.tar.gz"
+	resolve_url "$C_URL"
+	fetch_url="$RESOLVED_URL"
+	log "$C_NAME: fetching $fetch_url"
+	token="$C_TOKEN"
+	if [ -z "$token" ] && [ -n "$C_TOKEN_FILE" ]; then
+		check_token_file "$C_TOKEN_FILE"
+		token="$(tr -d '\r\n' < "$C_TOKEN_FILE")"
+	fi
+	if ! fetch_to "$fetch_url" "$archive" "$token" "$RESOLVED_AUTH_NAME"; then
+		die "$C_NAME: download failed: $C_URL"
+	fi
+
+	if [ -n "$C_SHA256" ]; then
+		actual="$(sha256sum "$archive")"
+		actual="${actual%% *}"
+		expected="$(printf '%s' "$C_SHA256" | tr 'A-F' 'a-f')"
+		[ "$actual" = "$expected" ] || \
+			die "$C_NAME: sha256 mismatch (expected $expected, got $actual)"
+	fi
+
+	mkdir "$SYNC_WORK/raw"
+	tar -xzf "$archive" -C "$SYNC_WORK/raw" || die "$C_NAME: cannot extract archive"
+
+	src="$SYNC_WORK/raw"
+	cnt=0
+	single=""
+	for e in "$SYNC_WORK/raw"/*; do
+		[ -e "$e" ] || continue
+		cnt=$((cnt + 1))
+		single="$e"
+	done
+	if [ "$cnt" -eq 1 ] && [ -d "$single" ]; then
+		src="$single"
+	fi
+
+	rm -f "$src/README.md" "$src/LICENSE" "$src/LICENSE.md" "$src/.gitignore"
+	rm -rf "$src/.git" "$src/.github"
+
+	SYNC_SRC="$src"
+	if [ "$C_KIND" = "acl" ]; then
+		n="$(find "$src" -type f \( -name '*.acl' -o -name '*.json' \) | wc -l | tr -d ' ')"
+		[ "$n" -gt 0 ] || die "$C_NAME: archive contains no .acl or .json rule files"
+	else
+		n="$(find "$src" -type f -name '*.json' | wc -l | tr -d ' ')"
+		[ "$n" -gt 0 ] || die "$C_NAME: archive contains no hint .json files"
+	fi
+	if [ -f "$src/requires.conf" ]; then
+		filter_by_packages
+		n="$SYNC_FILES"
+	fi
+	if [ "$n" -gt 0 ]; then
+		[ -x "$MCPD_BIN" ] || die "mcpd binary not found at $MCPD_BIN"
+		if [ "$C_KIND" = "acl" ]; then
+			"$MCPD_BIN" --check-acl "$src" >/dev/null || \
+				die "$C_NAME: ACL validation failed; nothing installed"
+		else
+			"$MCPD_BIN" --check-hints "$src" >/dev/null || \
+				die "$C_NAME: hints validation failed; nothing installed"
+		fi
+	else
+		log "$C_NAME: no files match installed packages; skipping validation"
+	fi
+	SYNC_FILES="$n"
+}
+
+sync_one() {
+	conf="$1"
+	load_conf "$conf"
+
+	if [ "$C_KIND" = "acl" ]; then
+		stage_root="$ACL_ROOT"
+	else
+		stage_root="$HINTS_ROOT"
+	fi
+	target_root="$stage_root/auto"
+	mkdir -p "$stage_root" "$target_root" || die "cannot create $target_root"
+
+	SYNC_WORK=""
+	cleanup() {
+		[ -n "$SYNC_WORK" ] && rm -rf "$SYNC_WORK"
+	}
+	trap cleanup EXIT
+
+	target="$target_root/$C_NAME"
+	prepare_library "$stage_root"
+
+	if [ "$SYNC_FILES" -eq 0 ]; then
+		if [ -e "$target" ]; then
+			rm -rf "$target" || die "$C_NAME: cannot remove old library at $target"
+			log "$C_NAME: removed $target (no files match installed packages)"
+			reload_mcpd
+		else
+			log "$C_NAME: no files match installed packages; nothing installed"
+		fi
+		return 0
+	fi
+	mkdir -p "$SYNC_WORK/old"
+	if [ -e "$target" ]; then
+		mv "$target" "$SYNC_WORK/old/$C_NAME" || \
+			die "$C_NAME: cannot move existing library aside"
+	fi
+	if ! mv "$SYNC_SRC" "$target"; then
+		if [ -e "$SYNC_WORK/old/$C_NAME" ]; then
+			mv "$SYNC_WORK/old/$C_NAME" "$target"
+		fi
+		die "$C_NAME: cannot install library at $target"
+	fi
+	chmod -R u+rwX,go+rX "$target" 2>/dev/null || true
+	log "$C_NAME: installed $C_KIND library ($SYNC_FILES file(s)) at $target"
+	reload_mcpd
+}
+
+# [用途] Preview a source without installing it. The caller (the LuCI backend)
+# reads the copied files and then removes its temporary destination.
+# 预览来源但不安装;调用方(LuCI 后端)读取复制出的文件后删除自己的临时目录。
+preview_one() {
+	conf="$1"
+	dest="$2"
+	load_conf "$conf"
+	[ -e "$dest" ] && die "preview destination already exists: $dest"
+
+	pv_root="$(mktemp -d "${TMPDIR:-/tmp}/mcp-sync-preview.XXXXXX")" || \
+		die "cannot create preview staging directory"
+	SYNC_WORK=""
+	cleanup() {
+		[ -n "$SYNC_WORK" ] && rm -rf "$SYNC_WORK"
+		rm -rf "$pv_root"
+	}
+	trap cleanup EXIT
+
+	prepare_library "$pv_root"
+	mkdir -p "$dest" || die "cannot create preview destination: $dest"
+	cp -R "$SYNC_SRC"/. "$dest"/ || die "cannot copy preview files"
+	log "$C_NAME: preview ($C_KIND, $SYNC_FILES file(s))"
+}
+
+# Read ENABLED without dying on malformed configs; default is enabled.
+# 读取 ENABLED 但不对畸形配置直接报错;默认启用。
+conf_enabled() {
+	[ -f "$1" ] || { echo 1; return 0; }
+	val=1
+	while IFS= read -r raw || [ -n "$raw" ]; do
+		raw="$(trim "$raw")"
+		case "$raw" in
+		ENABLED=*) val="$(trim "${raw#ENABLED=}")" ;;
+		esac
+	done < "$1"
+	case "$val" in
+	0|false|no) echo 0 ;;
+	*) echo 1 ;;
+	esac
+}
+
+sync_files() {
+	rc=0
+	for f in "$@"; do
+		[ -f "$f" ] || { echo "mcp-sync: no such config file: $f" >&2; rc=1; continue; }
+		# Subshell isolates die() so one broken source cannot stop the rest.
+		# 子 shell 隔离 die(),一个来源出错不会中断其它来源。
+		( sync_one "$f" ) || rc=1
+	done
+	return "$rc"
+}
+
+sync_all() {
+	rc=0
+	found=0
+	for f in "$SYNC_CONF_DIR"/*.conf; do
+		[ -f "$f" ] || continue
+		found=1
+		if [ "$(conf_enabled "$f")" = "0" ]; then
+			log "skipped (ENABLED=0): $f"
+			continue
+		fi
+		( sync_one "$f" ) || rc=1
+	done
+	if [ "$found" -eq 0 ]; then
+		log "no sync configs found in $SYNC_CONF_DIR"
+	fi
+	return "$rc"
+}
+
+cmd_list() {
+	found=0
+	for f in "$SYNC_CONF_DIR"/*.conf; do
+		[ -f "$f" ] || continue
+		found=1
+		if ( load_conf "$f" ) 2>/dev/null; then
+			# load_conf must run in this shell: a subshell's variables vanish
+			# / load_conf 必须在本 shell 执行:子 shell 里的变量会丢失
+			load_conf "$f"
+			echo "$f: kind=$C_KIND name=$C_NAME enabled=$C_ENABLED url=$C_URL sha256=${C_SHA256:+set} token=$([ -n "$C_TOKEN" ] || [ -n "$C_TOKEN_FILE" ] && echo set || echo none)"
+		else
+			echo "$f: INVALID (see: mcp-sync $f)" >&2
+		fi
+	done
+	if [ "$found" -eq 0 ]; then
+		echo "no sync configs in $SYNC_CONF_DIR"
+	fi
+}
+
+sync_interval() {
+	interval="${SYNC_INTERVAL:-}"
+	if [ -z "$interval" ] && [ -r "$SYNC_CONF" ]; then
+		while IFS= read -r raw || [ -n "$raw" ]; do
+			raw="$(trim "$raw")"
+			case "$raw" in
+			SYNC_INTERVAL=*)
+				interval="$(trim "${raw#SYNC_INTERVAL=}")"
+				;;
+			esac
+		done < "$SYNC_CONF"
+	fi
+	[ -n "$interval" ] || interval=21600
+	case "$interval" in
+	*[!0-9]*) interval=21600 ;;
+	esac
+	[ "$interval" -ge 30 ] || interval=30
+	echo "$interval"
+}
+
+cmd_daemon() {
+	interval="$(sync_interval)"
+	log "daemon started; sync interval ${interval}s"
+	trap 'exit 0' TERM INT
+	while :; do
+		sync_all || true
+		sleep "$interval" &
+		wait $! || true
+	done
+}
+
+[ $# -ge 1 ] || { sync_all; exit $?; }
+
+case "$1" in
+--all|-a)
+	[ $# -eq 1 ] || die "--all takes no arguments"
+	sync_all
+	exit $?
+	;;
+--list)
+	[ $# -eq 1 ] || die "--list takes no arguments"
+	cmd_list
+	;;
+--preview)
+	[ $# -eq 3 ] || die "--preview takes CONF and DESTDIR"
+	preview_one "$2" "$3"
+	exit $?
+	;;
+--resolve-url)
+	[ $# -eq 2 ] || die "--resolve-url takes exactly one URL"
+	resolve_url "$2"
+	printf 'url=%s\nauth=%s\n' "$RESOLVED_URL" "$RESOLVED_AUTH_NAME"
+	;;
+--daemon)
+	[ $# -eq 1 ] || die "--daemon takes no arguments"
+	cmd_daemon
+	;;
+-h|--help|help)
+	usage
+	;;
+*)
+	sync_files "$@"
+	;;
+esac

@@ -1,0 +1,301 @@
+#!/bin/sh
+# mcp-acl-import - install, remove and inspect ACL rule libraries for mcpd.
+# mcp-acl-import - 安装、移除与查看 mcpd 的 ACL 规则库。
+#
+# [Why this is a shell script and not an mcpd tool / 为何是 shell 脚本而不是 mcpd 工具]
+# Installing a library writes under /usr/share/mcp/acl/auto/, the very directory
+# an AI client must never be able to write by itself. Exposing this as an MCP
+# tool would turn "AI cannot grant itself permissions" into a formality. The
+# operator runs it from an SSH session; mcpd only reads what is already there.
+# 安装规则库会写 /usr/share/mcp/acl/auto/,而 AI 客户端本身绝不能被允许写这个
+# 目录。把它做成 MCP 工具等于把「AI 不能给自己授权」变成形式。它由运维从 SSH
+# 执行;mcpd 只读取已经装好的文件。
+
+set -eu
+
+ACL_ROOT="${MCP_ACL_ROOT:-/usr/share/mcp/acl}"
+AUTO_DIR="$ACL_ROOT/auto"
+MCPD_BIN="${MCPD_BIN:-/usr/sbin/mcpd}"
+MANIFEST="$AUTO_DIR/libraries.conf"
+
+usage() {
+	cat <<EOF
+usage: mcp-acl-import <command> [args]
+
+  add <path> [name]   validate <path> (a directory, or one .acl/.json file)
+                      and install it as library <name>
+                      (default name: basename of <path>, extension stripped)
+  remove <name>       uninstall library <name>
+  list                list installed libraries and the loading order
+  check <path>        validate <path> without installing it
+  reference <name> <primary|fallback>
+                      add or move library <name> in libraries.conf; primary
+                      libraries are tried first, fallback ones only after them
+  unreference <name>  remove library <name> from libraries.conf (the library
+                      stays installed but is not loaded while the manifest exists)
+
+Libraries live in $AUTO_DIR/<name>/ and are loaded by mcpd immediately
+(a reload is triggered after every change).
+
+When $MANIFEST exists, only the libraries listed there are loaded, in
+the listed order (primary first, then fallback). Without the file every
+subdirectory is loaded in name order.
+EOF
+}
+
+die() {
+	echo "mcp-acl-import: $*" >&2
+	exit 1
+}
+
+# A library name becomes a directory name under acl/auto/, so anything that
+# could escape that directory or confuse the loader is refused.
+# 库名会成为 acl/auto/ 下的目录名,因此任何可能越出该目录或干扰加载器的名字
+# 一律拒绝。
+valid_name() {
+	case "$1" in
+	''|.|..) return 1 ;;
+	*[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	return 0
+}
+
+# Copy the source into a hidden staging directory *beside* acl/auto/ (not inside
+# it), so mcpd never sees a half-copied library, and so a failed check leaves
+# no trace in the watched tree.
+# 把来源拷进 acl/auto/ 旁边的隐藏暂存目录(不在 auto 里面):mcpd 永远看不到
+# 拷了一半的规则库,校验失败也不会在被监听的树里留下痕迹。
+stage() {
+	src="$1"
+	[ -e "$src" ] || die "no such path: $src"
+
+	tmp="$(mktemp -d "$ACL_ROOT/.import.XXXXXX")" || \
+		die "cannot create staging directory in $ACL_ROOT"
+
+	if [ -d "$src" ]; then
+		cp -R "$src"/. "$tmp"/ || { rm -rf "$tmp"; die "cannot copy $src"; }
+	elif [ -f "$src" ]; then
+		case "$src" in
+		*.acl|*.json) ;;
+		*) rm -rf "$tmp"; die "a single file must end in .acl or .json: $src" ;;
+		esac
+		cp "$src" "$tmp/$(basename "$src")" || \
+			{ rm -rf "$tmp"; die "cannot copy $src"; }
+	else
+		rm -rf "$tmp"
+		die "neither a directory nor a regular file: $src"
+	fi
+
+	n="$(find "$tmp" -type f \( -name '*.acl' -o -name '*.json' \) | wc -l)"
+	if [ "$n" -eq 0 ]; then
+		rm -rf "$tmp"
+		die "no .acl or .json rule file found in $src"
+	fi
+	echo "$tmp"
+}
+
+# Validation is delegated to mcpd itself: the same parser that will load the
+# library decides whether it is accepted, so the check can never drift from
+# the loader.
+# 校验交给 mcpd 本身:由将来加载这个库的同一个解析器决定它是否合格,校验逻辑
+# 因而不会与加载器产生偏差。
+validate() {
+	"$MCPD_BIN" --check-acl "$1"
+}
+
+reload() {
+	if command -v ubus >/dev/null 2>&1; then
+		ubus call mcpd reload >/dev/null 2>&1 || \
+			echo "note: ubus call mcpd reload failed (is mcpd running?)" >&2
+	fi
+}
+
+# --- libraries.conf helpers -------------------------------------------------
+# The manifest is the operator's explicit statement of which libraries are
+# loaded and in which order; editing it is exactly the "reference" operation.
+# 清单是运维对"加载哪些库、按什么顺序"的显式声明;改它就是"引用"操作。
+manifest_tmp() {
+	echo "$AUTO_DIR/.libraries.conf.tmp.$$"
+}
+
+manifest_mode() {
+	[ -f "$MANIFEST" ] || return 0
+	awk -v n="$1" '$1 ~ /^(primary|fallback)$/ && $2 == n { print $1; exit }' "$MANIFEST"
+}
+
+manifest_ensure() {
+	[ -f "$MANIFEST" ] && return 0
+	tmp="$(manifest_tmp)"
+	: > "$tmp" || die "cannot write $tmp"
+	for d in "$AUTO_DIR"/*; do
+		[ -d "$d" ] || continue
+		n="$(basename "$d")"
+		case "$n" in .*) continue ;; esac
+		valid_name "$n" || continue
+		printf 'fallback %s\n' "$n" >> "$tmp"
+	done
+	mv "$tmp" "$MANIFEST" || { rm -f "$tmp"; die "cannot create $MANIFEST"; }
+}
+
+manifest_append() {
+	mode="$1"
+	name="$2"
+	tmp="$(manifest_tmp)"
+	{ cat "$MANIFEST" 2>/dev/null || true; printf '%s %s\n' "$mode" "$name"; } > "$tmp" || \
+		{ rm -f "$tmp"; die "cannot write $MANIFEST"; }
+	mv "$tmp" "$MANIFEST" || { rm -f "$tmp"; die "cannot update $MANIFEST"; }
+}
+
+manifest_remove_line() {
+	name="$1"
+	[ -f "$MANIFEST" ] || return 0
+	tmp="$(manifest_tmp)"
+	awk -v n="$name" '!($1 == "primary" || $1 == "fallback") || $2 != n' "$MANIFEST" > "$tmp" || \
+		{ rm -f "$tmp"; die "cannot write $MANIFEST"; }
+	mv "$tmp" "$MANIFEST" || { rm -f "$tmp"; die "cannot update $MANIFEST"; }
+}
+
+cmd_add() {
+	[ $# -eq 1 ] || [ $# -eq 2 ] || die "add takes <path> [name]"
+	src="$1"
+	if [ $# -eq 2 ]; then
+		name="$2"
+	else
+		name="$(basename "$src")"
+		case "$name" in
+		*.acl|*.json) name="${name%.*}" ;;
+		esac
+	fi
+	valid_name "$name" || die "invalid library name: $name"
+
+	[ -d "$AUTO_DIR" ] || die "auto directory missing: $AUTO_DIR"
+	[ -x "$MCPD_BIN" ] || die "mcpd binary not found at $MCPD_BIN"
+	target="$AUTO_DIR/$name"
+	if [ -e "$target" ]; then
+		die "library '$name' already exists: $target (remove it first)"
+	fi
+
+	tmp="$(stage "$src")"
+	if ! validate "$tmp"; then
+		rm -rf "$tmp"
+		die "validation failed (see messages above); nothing was installed"
+	fi
+	mv "$tmp" "$target" || { rm -rf "$tmp"; die "cannot install to $target"; }
+	echo "installed library '$name' at $target"
+	if [ -f "$MANIFEST" ]; then
+		manifest_append fallback "$name"
+		echo "appended 'fallback $name' to $MANIFEST"
+	fi
+	reload
+}
+
+cmd_remove() {
+	[ $# -eq 1 ] || die "remove takes <name>"
+	name="$1"
+	valid_name "$name" || die "invalid library name: $name"
+	target="$AUTO_DIR/$name"
+	[ -d "$target" ] || die "no such library: $name"
+	rm -rf "$target"
+	echo "removed library '$name'"
+	if [ -f "$MANIFEST" ]; then
+		manifest_remove_line "$name"
+		echo "removed '$name' from $MANIFEST"
+	fi
+	reload
+}
+
+cmd_list() {
+	[ $# -eq 0 ] || die "list takes no arguments"
+	[ -d "$AUTO_DIR" ] || die "auto directory missing: $AUTO_DIR"
+	if [ -f "$MANIFEST" ]; then
+		echo "loading order from $MANIFEST:"
+		while read -r mode name rest; do
+			case "$mode" in ''|\#*) continue ;; esac
+			if [ -d "$AUTO_DIR/$name" ]; then
+				n="$(find "$AUTO_DIR/$name" -type f \( -name '*.acl' -o -name '*.json' \) | wc -l)"
+				printf '  %-8s %s  (%s rule file(s))\n' "$mode" "$name" "$n"
+			else
+				printf '  %-8s %s  (missing)\n' "$mode" "$name"
+			fi
+		done < "$MANIFEST"
+		echo "unlisted (not loaded while $MANIFEST exists):"
+		found=0
+		for d in "$AUTO_DIR"/*; do
+			[ -d "$d" ] || continue
+			name="$(basename "$d")"
+			case "$name" in .*) continue ;; esac
+			if [ -z "$(manifest_mode "$name")" ]; then
+				printf '  %s\n' "$name"
+				found=1
+			fi
+		done
+		[ "$found" -eq 1 ] || echo "  (none)"
+	else
+		echo "no libraries.conf manifest: all libraries load in name order"
+		found=0
+		for d in "$AUTO_DIR"/*; do
+			[ -d "$d" ] || continue
+			name="$(basename "$d")"
+			case "$name" in .*) continue ;; esac
+			n="$(find "$d" -type f \( -name '*.acl' -o -name '*.json' \) | wc -l)"
+			printf '  %s  (%s rule file(s))\n' "$name" "$n"
+			found=1
+		done
+		[ "$found" -eq 1 ] || echo "  no libraries installed"
+	fi
+}
+
+cmd_reference() {
+	[ $# -eq 2 ] || die "reference takes <name> <primary|fallback>"
+	name="$1"
+	mode="$2"
+	valid_name "$name" || die "invalid library name: $name"
+	case "$mode" in
+	primary|fallback) ;;
+	*) die "mode must be primary or fallback, got: $mode" ;;
+	esac
+	[ -d "$AUTO_DIR/$name" ] || die "no such library: $name"
+	manifest_ensure
+	manifest_remove_line "$name"
+	manifest_append "$mode" "$name"
+	echo "library '$name' is referenced as $mode in $MANIFEST"
+	reload
+}
+
+cmd_unreference() {
+	[ $# -eq 1 ] || die "unreference takes <name>"
+	name="$1"
+	valid_name "$name" || die "invalid library name: $name"
+	[ -f "$MANIFEST" ] || die "no $MANIFEST: without it every installed library is loaded"
+	manifest_remove_line "$name"
+	echo "removed '$name' from $MANIFEST; it is no longer loaded"
+	reload
+}
+
+cmd_check() {
+	[ $# -eq 1 ] || die "check takes <path>"
+	[ -x "$MCPD_BIN" ] || die "mcpd binary not found at $MCPD_BIN"
+	tmp="$(stage "$1")"
+	if "$MCPD_BIN" --check-acl "$tmp"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	rm -rf "$tmp"
+	return "$rc"
+}
+
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+
+cmd="$1"
+shift
+case "$cmd" in
+add)    cmd_add "$@" ;;
+remove) cmd_remove "$@" ;;
+list)   cmd_list "$@" ;;
+check)  cmd_check "$@" ;;
+reference)   cmd_reference "$@" ;;
+unreference) cmd_unreference "$@" ;;
+-h|--help|help) usage ;;
+*)      usage >&2; exit 2 ;;
+esac

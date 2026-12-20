@@ -1,0 +1,15 @@
+{
+	"luci-app-mcpd": {
+		"description": "Grant access to the mcpd LuCI pages: rule files, rule libraries, approvals and repository sync",
+		"read": {
+			"ubus": {
+				"luci.mcpd": [ "get_status", "list_rules", "list_approvals", "export_library", "get_library_order", "list_sync_sources" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.mcpd": [ "save_rule_file", "delete_rule_file", "create_library", "delete_library", "import_library", "set_library_order", "approve", "deny", "reload", "save_sync_source", "delete_sync_source", "preview_sync_source", "run_sync" ]
+			}
+		}
+	}
+}

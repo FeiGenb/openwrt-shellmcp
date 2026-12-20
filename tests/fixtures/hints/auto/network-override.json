@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "ubus_object": "network.interface.wan",
+  "summary": "WAN 上行(说明已由 auto hint 细化)",
+  "methods": {
+    "renew": {
+      "summary": "续租:会短暂断网,执行前请确认"
+    }
+  }
+}

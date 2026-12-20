@@ -1,0 +1,6 @@
+[submodule "mcp-hints-core/files/acl"]
+	path = mcp-hints-core/files/acl
+	url = https://github.com/FeiGenb/openwrt-shellmcp-acl.git
+[submodule "mcp-hints-core/files/hints"]
+	path = mcp-hints-core/files/hints
+	url = https://github.com/FeiGenb/openwrt-shellmcp-hints.git

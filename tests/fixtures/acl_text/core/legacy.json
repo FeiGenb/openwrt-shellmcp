@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "source": "core",
+  "rules": [
+    {
+      "match": { "object": "legacy.thing", "method": "status" },
+      "access": "read",
+      "rationale": "旧 JSON 格式与新 .acl 共存于同一目录"
+    }
+  ]
+}

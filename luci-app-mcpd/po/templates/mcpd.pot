@@ -1,0 +1,491 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "(empty file)"
+msgstr ""
+
+msgid "(empty)"
+msgstr ""
+
+msgid "(none)"
+msgstr ""
+
+msgid "(preview truncated)"
+msgstr ""
+
+msgid "(truncated)"
+msgstr ""
+
+msgid "A Forgejo/Gitea repository page URL or an archive (.tar.gz) URL. Repository page URLs are converted to the API archive URL of the main branch."
+msgstr ""
+
+msgid "A repository page URL (Forgejo/Gitea, GitHub, GitLab, Gitee) or a direct archive (.tar.gz/.tgz/.tar/.zip) URL. Page URLs are converted to the platform archive API; a plain non-github/gitlab host defaults to the Forgejo/Gitea main-branch API."
+msgstr ""
+
+msgid "ACL"
+msgstr ""
+
+msgid "ACL rule library"
+msgstr ""
+
+msgid "Access token (optional)"
+msgstr ""
+
+msgid "Access token for private repositories (optional)"
+msgstr ""
+
+msgid "Actions"
+msgstr ""
+
+msgid "Add to fallback"
+msgstr ""
+
+msgid "Add to primary"
+msgstr ""
+
+msgid "Approvals"
+msgstr ""
+
+msgid "Approve"
+msgstr ""
+
+msgid "Approved %s"
+msgstr ""
+
+msgid "Arguments"
+msgstr ""
+
+msgid "Auto sync"
+msgstr ""
+
+msgid "Automatic sync"
+msgstr ""
+
+msgid "Automatically sync this source in the background"
+msgstr ""
+
+msgid "Background sync runs every %d seconds (SYNC_INTERVAL in /etc/mcpd/sync.conf). Private repositories use a read-only token saved in a 0600 file under /etc/mcpd/sync.d/."
+msgstr ""
+
+msgid "Bundle format: a JSON object with a library name and a files map:"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Choose a bundle file or paste its JSON first"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Configure repositories for ACL rule libraries and Hints libraries. The mcp-sync service downloads, validates with mcpd --check-acl / --check-hints, installs the files and reloads mcpd."
+msgstr ""
+
+msgid "Configured sync sources"
+msgstr ""
+
+msgid "Core malformed lines"
+msgstr ""
+
+msgid "Core rule files"
+msgstr ""
+
+msgid "Core rules"
+msgstr ""
+
+msgid "Create a library"
+msgstr ""
+
+msgid "Create a read-only token in Forgejo/Gitea (Settings -> Applications -> Generate new token), GitHub (fine-grained token with Contents: read), GitLab (read_repository; sent as PRIVATE-TOKEN) or Gitee (projects read). Leave empty while editing to keep the saved token."
+msgstr ""
+
+msgid "Create a token with repository read permission in Forgejo/Gitea (Settings -> Applications -> Generate new token). Leave empty while editing to keep the saved token."
+msgstr ""
+
+msgid "Create file"
+msgstr ""
+
+msgid "Create library"
+msgstr ""
+
+msgid "Created"
+msgstr ""
+
+msgid "Created %s"
+msgstr ""
+
+msgid "Created library %s"
+msgstr ""
+
+msgid "Delete"
+msgstr ""
+
+msgid "Delete %s?"
+msgstr ""
+
+msgid "Delete library %s and all of its rule files?"
+msgstr ""
+
+msgid "Delete rule file"
+msgstr ""
+
+msgid "Delete rule library"
+msgstr ""
+
+msgid "Delete sync source"
+msgstr ""
+
+msgid "Delete sync source %s? Installed files are kept; only the download configuration and its token are removed."
+msgstr ""
+
+msgid "Deleted %s"
+msgstr ""
+
+msgid "Deleted library %s"
+msgstr ""
+
+msgid "Deleted sync source %s"
+msgstr ""
+
+msgid "Denied %s"
+msgstr ""
+
+msgid "Deny"
+msgstr ""
+
+msgid "Deny %s? The AI call stays refused."
+msgstr ""
+
+msgid "Deny approval request"
+msgstr ""
+
+msgid "Disable auto sync"
+msgstr ""
+
+msgid "Disabled automatic sync"
+msgstr ""
+
+msgid "Download URL"
+msgstr ""
+
+msgid "Enable auto sync"
+msgstr ""
+
+msgid "Enabled automatic sync"
+msgstr ""
+
+msgid "Enter a file name first"
+msgstr ""
+
+msgid "Enter a library name first"
+msgstr ""
+
+msgid "Enter a repository URL first"
+msgstr ""
+
+msgid "Expires"
+msgstr ""
+
+msgid "Export JSON"
+msgstr ""
+
+msgid "Exported %s"
+msgstr ""
+
+msgid "Fallback libraries (tried after primary)"
+msgstr ""
+
+msgid "Fetch preview"
+msgstr ""
+
+msgid "Fetched %d file(s):"
+msgstr ""
+
+msgid "File names"
+msgstr ""
+
+msgid "Files"
+msgstr ""
+
+msgid "For private repositories: a read-only access token stored in a root-only 0600 file and sent in the Authorization header. Never shown again after saving."
+msgstr ""
+
+msgid "Hints"
+msgstr ""
+
+msgid "Hints (core / auto)"
+msgstr ""
+
+msgid "Hints library"
+msgstr ""
+
+msgid "Import a library bundle"
+msgstr ""
+
+msgid "Import library"
+msgstr ""
+
+msgid "Imported %s"
+msgstr ""
+
+msgid "Installed libraries"
+msgstr ""
+
+msgid "Installed under %s/auto/<name>/. Letters, digits, dots, underscores and dashes only."
+msgstr ""
+
+msgid "Leave empty to keep the saved token"
+msgstr ""
+
+msgid "Library"
+msgstr ""
+
+msgid "Library %s"
+msgstr ""
+
+msgid "Library name"
+msgstr ""
+
+msgid "Load into form"
+msgstr ""
+
+msgid "Loaded %s into the form above"
+msgstr ""
+
+msgid "Loading order"
+msgstr ""
+
+msgid "MCPd"
+msgstr ""
+
+msgid "MCPd approval queue"
+msgstr ""
+
+msgid "MCPd repository sync"
+msgstr ""
+
+msgid "MCPd rule files"
+msgstr ""
+
+msgid "MCPd rule libraries"
+msgstr ""
+
+msgid "MCPd status"
+msgstr ""
+
+msgid "Malformed"
+msgstr ""
+
+msgid "Method"
+msgstr ""
+
+msgid "No approval requests are waiting."
+msgstr ""
+
+msgid "No core rule files found."
+msgstr ""
+
+msgid "No libraries.conf: all installed libraries are loaded in name order. Saving an order below creates libraries.conf."
+msgstr ""
+
+msgid "No response from rpcd"
+msgstr ""
+
+msgid "No rule files found in the repository."
+msgstr ""
+
+msgid "No rule libraries installed."
+msgstr ""
+
+msgid "No sync sources configured."
+msgstr ""
+
+msgid "Note"
+msgstr ""
+
+msgid "OK"
+msgstr ""
+
+msgid "One rule per line: access object-glob method-glob [confirm]. Rules are layered by directory; inside a layer the first match wins, and core deny rules cannot be overridden by rule libraries."
+msgstr ""
+
+msgid "Operation failed"
+msgstr ""
+
+msgid "Optional sha256 of the downloaded archive"
+msgstr ""
+
+msgid "Pending approvals"
+msgstr ""
+
+msgid "Plugin tools"
+msgstr ""
+
+msgid "Preview fetched rule content"
+msgstr ""
+
+msgid "Primary libraries (tried first)"
+msgstr ""
+
+msgid "Private repositories: use the repository page URL (for example https://git.example.com/OWNER/REPO) and provide a read-only access token. The URL is fetched as https://git.example.com/api/v1/repos/OWNER/REPO/archive/main.tar.gz; never put credentials in the URL."
+msgstr ""
+
+msgid "Private repositories: use the repository page URL and provide a read-only access token. The URL is converted to the platform archive API (Forgejo/Gitea, GitHub, GitLab, Gitee; self-hosted github.* uses /api/v3 and gitlab.* uses /api/v4). Tokens are kept in root-only 0600 files; never put credentials in the URL."
+msgstr ""
+
+msgid "Reload mcpd"
+msgstr ""
+
+msgid "Reload signalled; mcpd is not running"
+msgstr ""
+
+msgid "Remove"
+msgstr ""
+
+msgid "Removed libraries.conf; legacy name order is active"
+msgstr ""
+
+msgid "Repository providing ACL rule libraries. ACL rules are the sole authorization source and core deny rules still always win."
+msgstr ""
+
+msgid "Repository providing extra hints. Hints only improve tool understanding; they never grant permissions."
+msgstr ""
+
+msgid "Repository sync"
+msgstr ""
+
+msgid "Requester"
+msgstr ""
+
+msgid "Rule files"
+msgstr ""
+
+msgid "Rule libraries"
+msgstr ""
+
+msgid "Rule libraries live under /usr/share/mcp/acl/auto/<name>/ and are loaded after the core rules. Core deny rules always win over any library."
+msgstr ""
+
+msgid "Rules"
+msgstr ""
+
+msgid "SHA256 (optional)"
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "Save and sync now"
+msgstr ""
+
+msgid "Save order"
+msgstr ""
+
+msgid "Save source"
+msgstr ""
+
+msgid "Saved %s"
+msgstr ""
+
+msgid "Saved library order"
+msgstr ""
+
+msgid "Saved sync source %s"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "Sync completed."
+msgstr ""
+
+msgid "Sync failed."
+msgstr ""
+
+msgid "Sync now"
+msgstr ""
+
+msgid "Sync result"
+msgstr ""
+
+msgid "TTL (s)"
+msgstr ""
+
+msgid "The core rule directory does not parse cleanly:"
+msgstr ""
+
+msgid "These libraries are ignored while libraries.conf exists."
+msgstr ""
+
+msgid "This library has no rule files yet."
+msgstr ""
+
+msgid "To fallback"
+msgstr ""
+
+msgid "To primary"
+msgstr ""
+
+msgid "Token"
+msgstr ""
+
+msgid "Tool"
+msgstr ""
+
+msgid "Tool calls stopped by a confirm rule wait here. Approving a request lets the AI retry the same call with the approval id as its \"approval\" argument."
+msgstr ""
+
+msgid "Type"
+msgstr ""
+
+msgid "URL"
+msgstr ""
+
+msgid "Unknown error"
+msgstr ""
+
+msgid "Unlisted libraries"
+msgstr ""
+
+msgid "Use legacy name order"
+msgstr ""
+
+msgid "approved, expires in %d s"
+msgstr ""
+
+msgid "configured"
+msgstr ""
+
+msgid "disabled"
+msgstr ""
+
+msgid "enabled"
+msgstr ""
+
+msgid "expired"
+msgstr ""
+
+msgid "libraries.conf is active: only the libraries listed below are loaded, in this order. Primary libraries are tried before fallback libraries; the first match in the auto layer wins."
+msgstr ""
+
+msgid "mcpd binary"
+msgstr ""
+
+msgid "mcpd reloaded"
+msgstr ""
+
+msgid "missing"
+msgstr ""
+
+msgid "none"
+msgstr ""
+
+msgid "ubus object"
+msgstr ""

@@ -1,0 +1,1167 @@
+#!/usr/bin/env ucode
+'use strict';
+
+// luci.mcpd - rpcd/ubus backend for luci-app-mcpd / luci-app-mcpd 的 rpcd 后端
+//
+// This backend is the human operator's surface for mcpd's rule files. It does
+// not widen mcpd's own ubus surface: it only reads and writes the files under
+// /usr/share/mcp/acl (core rules, rule libraries, approval queue) and nudges
+// the running mcpd through its existing "mcpd reload" ubus method.
+// 本后端是"人的操作面":只读写 /usr/share/mcp/acl 下的规则/规则库/审批文件,
+// 并调用 mcpd 已有的 ubus 方法 mcpd.reload 触发重载,不扩大 mcpd 的 ubus 面。
+//
+// Security model: every path component is validated against
+// [A-Za-z0-9][A-Za-z0-9._-]* before use, so no request can escape the rule
+// directories; candidate content is validated by "mcpd --check-acl" in a
+// staging directory before any live file is replaced.
+// 安全模型:所有路径分量先经白名单字符校验,确保请求无法越出规则目录;
+// 候选内容在暂存目录里先过 mcpd --check-acl,通过后才替换线上文件。
+
+import { connect } from 'ubus';
+import * as fs from 'fs';
+
+const ACL_ROOT = '/usr/share/mcp/acl';
+const CORE_DIR = ACL_ROOT + '/core';
+const AUTO_DIR = ACL_ROOT + '/auto';
+const PENDING_DIR = ACL_ROOT + '/pending';
+const HINTS_ROOT = '/usr/share/mcp/hints';
+const PLUGINS_DIR = '/usr/share/mcp/plugins';
+const MCPD_BIN = '/usr/sbin/mcpd';
+const LIBRARIES_CONF = AUTO_DIR + '/libraries.conf';
+const SYNC_CONF_DIR = '/etc/mcpd/sync.d';
+const SYNC_CONF = '/etc/mcpd/sync.conf';
+const MCP_SYNC_BIN = '/usr/sbin/mcp-sync';
+const DEFAULT_ACL_REPO = 'https://github.com/FeiGenb/openwrt-shellmcp-acl';
+const DEFAULT_HINTS_REPO = 'https://github.com/FeiGenb/openwrt-shellmcp-hints';
+
+const MAX_RULE_BYTES = 262144;     // 256 KiB per rule file / 单个规则文件上限
+const MAX_BUNDLE_BYTES = 1048576;  // 1 MiB per bundle / 导入包上限
+const APPROVAL_TTL_DEFAULT = 300;
+const APPROVAL_TTL_MAX = 3600;
+const MAX_PREVIEW_FILES = 64;
+const MAX_PREVIEW_BYTES = 1048576;
+const MAX_PREVIEW_FILE_BYTES = 262144;
+
+// [意图] 常驻 ubus 连接:rpcd 的 ucode 插件复用同一个 VM 执行多次请求,
+// 复用连接可省去每次调用的 connect/disconnect 开销(同 luci.upnp 的做法)。
+const ubus = connect();
+
+function shellquote(s) {
+	return "'" + replace(s, "'", "'\\''") + "'";
+}
+
+function now() {
+	return time();
+}
+
+// [意图] 先写同目录点前缀临时文件再 rename:点前缀文件被 mcpd 的目录扫描忽略,
+// 彻底写出后原子替换,避免 mcpd 在写到一半时读到半截规则文件。
+function write_file_atomic(path, content) {
+	let tmp = fs.dirname(path) + '/.mcp-tmp-' + fs.basename(path) + '-' + now();
+	if (fs.writefile(tmp, content) == null)
+		return false;
+	if (!fs.rename(tmp, path)) {
+		fs.unlink(tmp);
+		return false;
+	}
+	return true;
+}
+
+function is_safe_name(v) {
+	if (type(v) != 'string')
+		return false;
+	if (length(v) < 1 || length(v) > 64)
+		return false;
+	if (!match(v, /^[A-Za-z0-9][A-Za-z0-9._-]*$/))
+		return false;
+	return true;
+}
+
+function is_rule_name(v) {
+	if (type(v) != 'string')
+		return false;
+	if (length(v) < 1 || length(v) > 80)
+		return false;
+	if (!match(v, /^[A-Za-z0-9][A-Za-z0-9._-]*$/))
+		return false;
+	return match(v, /\.(acl|json)$/) != null;
+}
+
+function is_approval_file(v) {
+	return type(v) == 'string' && match(v, /^approval-[A-Za-z0-9_-]+\.json$/) != null;
+}
+
+function read_text(path) {
+	let s = fs.readfile(path);
+	return type(s) == 'string' ? s : null;
+}
+
+function list_rule_files(dir) {
+	let names = fs.lsdir(dir);
+	let out = [];
+	if (type(names) != 'array')
+		return out;
+	for (let n in names) {
+		if (!is_rule_name(n))
+			continue;
+		let st = fs.stat(dir + '/' + n);
+		if (type(st) == 'object' && st.type == 'file')
+			push(out, n);
+	}
+	return sort(out);
+}
+
+function list_json_files(dir) {
+	let names = fs.lsdir(dir);
+	let out = [];
+	if (type(names) != 'array')
+		return out;
+	for (let n in names) {
+		if (type(n) != 'string' || !match(n, /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/))
+			continue;
+		let st = fs.stat(dir + '/' + n);
+		if (type(st) == 'object' && st.type == 'file')
+			push(out, n);
+	}
+	return sort(out);
+}
+
+function list_libraries() {
+	let names = fs.lsdir(AUTO_DIR);
+	let out = [];
+	if (type(names) != 'array')
+		return out;
+	for (let n in names) {
+		if (!is_safe_name(n))
+			continue;
+		let st = fs.stat(AUTO_DIR + '/' + n);
+		if (type(st) == 'object' && st.type == 'directory')
+			push(out, n);
+	}
+	return sort(out);
+}
+
+// [Manifest / 清单] auto/libraries.conf orders the libraries: all "primary"
+// entries load first in listed order, then all "fallback" entries. The first
+// match in the auto layer wins, so an earlier primary overrides a later one.
+// auto/libraries.conf 决定库的加载顺序:先按列出顺序加载全部 primary,再加载
+// fallback。auto 层内先匹配者生效,因此靠前的 primary 覆盖靠后的。
+function manifest_path() {
+	return LIBRARIES_CONF;
+}
+
+function read_manifest() {
+	let out = { exists: false, primary: [], fallback: [] };
+	let txt = read_text(manifest_path());
+	if (txt == null)
+		return out;
+	out.exists = true;
+	for (let raw in split(txt, '\n')) {
+		let line = trim(raw);
+		if (line == '' || substr(line, 0, 1) == '#')
+			continue;
+		let m = match(line, /^([A-Za-z]+)[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)([ \t]+#.*)?[ \t]*$/);
+		if (!m)
+			continue;
+		if (m[1] == 'primary')
+			push(out.primary, m[2]);
+		else if (m[1] == 'fallback')
+			push(out.fallback, m[2]);
+	}
+	return out;
+}
+
+function write_manifest(primary, fallback) {
+	let lines = [];
+	for (let n in primary)
+		push(lines, 'primary ' + n);
+	for (let n in fallback)
+		push(lines, 'fallback ' + n);
+	let text = length(lines) ? join('\n', lines) + '\n' : '';
+	return write_file_atomic(manifest_path(), text);
+}
+
+function manifest_mode_of(name, man) {
+	if (!man.exists)
+		return 'legacy';
+	for (let n in man.primary)
+		if (n == name)
+			return 'primary';
+	for (let n in man.fallback)
+		if (n == name)
+			return 'fallback';
+	return 'unlisted';
+}
+
+// Auto-append a newly created/imported library as fallback when a manifest
+// exists; without a manifest every directory already loads by name order.
+// 存在清单时把新建/导入的库自动追加为 fallback;没有清单时所有目录本来就按
+// 名称顺序加载。
+function manifest_add_fallback(name) {
+	let man = read_manifest();
+	if (!man.exists)
+		return;
+	let txt = read_text(manifest_path()) ?? '';
+	if (length(txt) > 0 && substr(txt, length(txt) - 1) != '\n')
+		txt += '\n';
+	write_file_atomic(manifest_path(), txt + 'fallback ' + name + '\n');
+}
+
+function manifest_remove_name(name) {
+	let man = read_manifest();
+	if (!man.exists)
+		return;
+	let kept = [];
+	let txt = read_text(manifest_path()) ?? '';
+	for (let raw in split(txt, '\n')) {
+		let m = match(raw, /^[ \t]*(primary|fallback)[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)/);
+		if (m && m[2] == name)
+			continue;
+		push(kept, raw);
+	}
+	write_file_atomic(manifest_path(), join('\n', kept));
+}
+
+function count_json_files(dir, depth) {
+	let names = fs.lsdir(dir);
+	let count = 0;
+	if (type(names) != 'array')
+		return 0;
+	for (let n in names) {
+		if (type(n) != 'string')
+			continue;
+		if (match(n, /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/)) {
+			let st = fs.stat(dir + '/' + n);
+			if (type(st) == 'object' && st.type == 'file')
+				count++;
+		}
+		else if (depth < 2 && match(n, /^[A-Za-z0-9]/)) {
+			let st = fs.stat(dir + '/' + n);
+			if (type(st) == 'object' && st.type == 'directory')
+				count += count_json_files(dir + '/' + n, depth + 1);
+		}
+	}
+	return count;
+}
+
+function rm_tree(dir) {
+	let names = fs.lsdir(dir);
+	if (type(names) == 'array') {
+		for (let n in names) {
+			let p = dir + '/' + n;
+			let st = fs.stat(p);
+			if (type(st) == 'object' && st.type == 'directory')
+				rm_tree(p);
+			else
+				fs.unlink(p);
+		}
+	}
+	fs.rmdir(dir);
+}
+
+// [用法] 调用 mcpd 的干跑校验入口;返回 ok / rules / malformed / 原始输出。
+// [Use] Dry-run validation through mcpd itself: ok / rules / malformed / raw output.
+function run_check_acl(dir) {
+	let p = fs.popen(MCPD_BIN + ' --check-acl ' + shellquote(dir) + ' 2>&1');
+	if (!p)
+		return { ok: false, rules: 0, malformed: 0, output: 'cannot run ' + MCPD_BIN };
+	let out = p.read('all');
+	let rc = p.close();
+	if (type(out) != 'string')
+		out = '';
+	let m = match(out, /(\d+) rule\(s\), (\d+) malformed line\(s\)/);
+	return {
+		ok: rc == 0,
+		rules: m ? int(m[1]) : 0,
+		malformed: m ? int(m[2]) : 0,
+		output: trim(out)
+	};
+}
+
+function reload_mcpd() {
+	try {
+		return ubus.call('mcpd', 'reload') != null;
+	} catch (e) {
+		return false;
+	}
+}
+
+function scope_dir(args) {
+	let scope = args?.scope;
+	if (scope == 'core')
+		return CORE_DIR;
+	if (scope == 'library') {
+		let lib = args?.library;
+		if (!is_safe_name(lib))
+			return null;
+		let dir = AUTO_DIR + '/' + lib;
+		let st = fs.stat(dir);
+		if (type(st) == 'object' && st.type == 'directory')
+			return dir;
+	}
+	return null;
+}
+
+function get_status() {
+	let cc = run_check_acl(CORE_DIR);
+	let man = read_manifest();
+	let libs = [];
+	for (let lib in list_libraries()) {
+		let c = run_check_acl(AUTO_DIR + '/' + lib);
+		push(libs, {
+			name: lib,
+			mode: manifest_mode_of(lib, man),
+			files: length(list_rule_files(AUTO_DIR + '/' + lib)),
+			rules: c.rules,
+			malformed: c.malformed,
+			ok: c.ok
+		});
+	}
+
+	let pending = 0;
+	let names = fs.lsdir(PENDING_DIR);
+	if (type(names) == 'array') {
+		for (let n in names)
+			if (is_approval_file(n))
+				pending++;
+	}
+
+	let st = fs.stat(MCPD_BIN);
+
+	return {
+		ok: true,
+		mcpd: { present: type(st) == 'object' && st.type == 'file', path: MCPD_BIN },
+		core: {
+			dir: CORE_DIR,
+			files: length(list_rule_files(CORE_DIR)),
+			rules: cc.rules,
+			malformed: cc.malformed,
+			ok: cc.ok,
+			error: cc.ok ? '' : cc.output
+		},
+		libraries: libs,
+		manifest: man.exists,
+		pending: pending,
+		hints: {
+			core: count_json_files(HINTS_ROOT + '/core', 0),
+			auto: count_json_files(HINTS_ROOT + '/auto', 0)
+		},
+		plugins: length(list_json_files(PLUGINS_DIR)),
+		now: now()
+	};
+}
+
+function read_rule_entry(dir, file) {
+	let txt = read_text(dir + '/' + file);
+	if (txt == null)
+		txt = '';
+	return { file: file, content: txt, size: length(txt) };
+}
+
+function list_rules() {
+	let core = [];
+	for (let f in list_rule_files(CORE_DIR))
+		push(core, read_rule_entry(CORE_DIR, f));
+	let libs = [];
+	for (let lib in list_libraries()) {
+		let files = [];
+		for (let f in list_rule_files(AUTO_DIR + '/' + lib))
+			push(files, read_rule_entry(AUTO_DIR + '/' + lib, f));
+		push(libs, { name: lib, files: files });
+	}
+	return { ok: true, core: core, libraries: libs };
+}
+
+function save_rule_file(args) {
+	let dir = scope_dir(args);
+	if (dir == null)
+		return { error: 'BAD_SCOPE', detail: 'scope must be core, or library with an existing library name' };
+	let file = args?.file;
+	if (type(file) != 'string' || !is_rule_name(file))
+		return { error: 'BAD_FILE', detail: 'rule file name must end in .acl or .json' };
+	let content = args?.content ?? '';
+	if (type(content) != 'string')
+		return { error: 'BAD_CONTENT', detail: 'content must be a string' };
+	if (length(content) > MAX_RULE_BYTES)
+		return { error: 'TOO_LARGE', detail: 'rule file exceeds ' + MAX_RULE_BYTES + ' bytes' };
+
+	// [意图] 候选内容先落独立暂存目录过 mcpd --check-acl;有一行畸形就拒绝,
+	// 绝不把解析不了的规则文件放进线上目录。
+	let stage = fs.mkdtemp(ACL_ROOT + '/.stage.XXXXXX');
+	if (!stage)
+		return { error: 'STAGE_FAILED', detail: 'cannot create staging directory' };
+	if (fs.writefile(stage + '/' + file, content) == null) {
+		rm_tree(stage);
+		return { error: 'WRITE_FAILED', detail: 'cannot write staging file' };
+	}
+	let chk = run_check_acl(stage);
+	rm_tree(stage);
+	if (!chk.ok)
+		return { error: 'INVALID_RULE', detail: chk.output };
+
+	if (!write_file_atomic(dir + '/' + file, content))
+		return { error: 'WRITE_FAILED', detail: 'cannot write ' + dir + '/' + file };
+
+	return {
+		ok: true,
+		scope: args?.scope,
+		library: args?.library ?? '',
+		file: file,
+		rules: chk.rules,
+		reloaded: reload_mcpd()
+	};
+}
+
+function delete_rule_file(args) {
+	let dir = scope_dir(args);
+	if (dir == null)
+		return { error: 'BAD_SCOPE', detail: 'scope must be core, or library with an existing library name' };
+	let file = args?.file;
+	if (type(file) != 'string' || !is_rule_name(file))
+		return { error: 'BAD_FILE', detail: 'invalid rule file name' };
+	let path = dir + '/' + file;
+	let st = fs.stat(path);
+	if (type(st) != 'object' || st.type != 'file')
+		return { error: 'NOT_FOUND', detail: 'no rule file ' + file };
+	if (!fs.unlink(path))
+		return { error: 'DELETE_FAILED', detail: 'cannot delete ' + file };
+	return { ok: true, scope: args?.scope, library: args?.library ?? '', file: file, reloaded: reload_mcpd() };
+}
+
+function create_library(args) {
+	let name = args?.name;
+	if (!is_safe_name(name))
+		return { error: 'BAD_NAME', detail: 'library name must match [A-Za-z0-9][A-Za-z0-9._-]*' };
+	let dir = AUTO_DIR + '/' + name;
+	if (type(fs.stat(dir)) == 'object')
+		return { error: 'EXISTS', detail: 'rule library ' + name + ' already exists' };
+	if (!fs.mkdir(dir, 493))
+		return { error: 'MKDIR_FAILED', detail: 'cannot create ' + dir };
+	manifest_add_fallback(name);
+	return { ok: true, name: name, reloaded: reload_mcpd() };
+}
+
+function delete_library(args) {
+	let name = args?.name;
+	if (!is_safe_name(name))
+		return { error: 'BAD_NAME', detail: 'invalid library name' };
+	let dir = AUTO_DIR + '/' + name;
+	let st = fs.stat(dir);
+	if (type(st) != 'object' || st.type != 'directory')
+		return { error: 'NOT_FOUND', detail: 'no rule library ' + name };
+	rm_tree(dir);
+	if (type(fs.stat(dir)) == 'object')
+		return { error: 'DELETE_FAILED', detail: 'could not remove ' + dir };
+	manifest_remove_name(name);
+	return { ok: true, name: name, reloaded: reload_mcpd() };
+}
+
+// [用法] bundle.files 可为 { "文件名": "内容" } 映射,也可为
+// [{ file, content }, ...] 数组;返回规范化后的条目列表。
+function bundle_entries(files) {
+	let out = [];
+	if (type(files) == 'object') {
+		for (let k, v in files)
+			push(out, { file: k, content: v });
+	}
+	else if (type(files) == 'array') {
+		for (let it in files) {
+			if (type(it) == 'object')
+				push(out, { file: it.file, content: it.content });
+		}
+	}
+	return out;
+}
+
+function import_library(args) {
+	let raw = args?.bundle;
+	if (type(raw) != 'string' || length(raw) == 0)
+		return { error: 'BAD_BUNDLE', detail: 'bundle must be a non-empty JSON string' };
+	if (length(raw) > MAX_BUNDLE_BYTES)
+		return { error: 'TOO_LARGE', detail: 'bundle exceeds ' + MAX_BUNDLE_BYTES + ' bytes' };
+
+	let b = null;
+	try {
+		b = json(raw);
+	} catch (e) {
+		return { error: 'BAD_JSON', detail: e.message };
+	}
+	if (type(b) != 'object')
+		return { error: 'BAD_BUNDLE', detail: 'bundle must be a JSON object with name and files' };
+
+	let name = b.name ?? args?.name ?? '';
+	if (!is_safe_name(name))
+		return { error: 'BAD_NAME', detail: 'bundle name must match [A-Za-z0-9][A-Za-z0-9._-]*' };
+	let dir = AUTO_DIR + '/' + name;
+	if (type(fs.stat(dir)) == 'object')
+		return { error: 'EXISTS', detail: 'rule library ' + name + ' already exists' };
+
+	let entries = bundle_entries(b.files);
+	if (!length(entries))
+		return { error: 'BAD_BUNDLE', detail: 'bundle has no rule files' };
+	if (length(entries) > 64)
+		return { error: 'BAD_BUNDLE', detail: 'bundle has too many files' };
+
+	let total = 0;
+	for (let e in entries) {
+		if (type(e.file) != 'string' || !is_rule_name(e.file))
+			return { error: 'BAD_BUNDLE', detail: 'invalid rule file name in bundle' };
+		if (type(e.content) != 'string')
+			return { error: 'BAD_BUNDLE', detail: 'file content in bundle must be a string' };
+		if (length(e.content) > MAX_RULE_BYTES)
+			return { error: 'TOO_LARGE', detail: 'file exceeds ' + MAX_RULE_BYTES + ' bytes' };
+		total += length(e.content);
+	}
+	if (total > MAX_BUNDLE_BYTES)
+		return { error: 'TOO_LARGE', detail: 'bundle content exceeds ' + MAX_BUNDLE_BYTES + ' bytes' };
+
+	let stage = fs.mkdtemp(ACL_ROOT + '/.import.XXXXXX');
+	if (!stage)
+		return { error: 'STAGE_FAILED', detail: 'cannot create staging directory' };
+	for (let e in entries) {
+		if (fs.writefile(stage + '/' + e.file, e.content) == null) {
+			rm_tree(stage);
+			return { error: 'WRITE_FAILED', detail: 'cannot write staging file ' + e.file };
+		}
+	}
+	let chk = run_check_acl(stage);
+	if (!chk.ok) {
+		rm_tree(stage);
+		return { error: 'INVALID_RULE', detail: chk.output };
+	}
+	if (!fs.rename(stage, dir)) {
+		rm_tree(stage);
+		return { error: 'IMPORT_FAILED', detail: 'cannot move the staged library into place' };
+	}
+	manifest_add_fallback(name);
+	return {
+		ok: true,
+		name: name,
+		files: length(entries),
+		rules: chk.rules,
+		reloaded: reload_mcpd()
+	};
+}
+
+function export_library(args) {
+	let name = args?.name;
+	if (!is_safe_name(name))
+		return { error: 'BAD_NAME', detail: 'invalid library name' };
+	let dir = AUTO_DIR + '/' + name;
+	let st = fs.stat(dir);
+	if (type(st) != 'object' || st.type != 'directory')
+		return { error: 'NOT_FOUND', detail: 'no rule library ' + name };
+	let files = {};
+	for (let f in list_rule_files(dir)) {
+		let txt = read_text(dir + '/' + f);
+		if (txt != null)
+			files[f] = txt;
+	}
+	return { ok: true, name: name, files: files };
+}
+
+function approvals_list() {
+	let names = fs.lsdir(PENDING_DIR);
+	let out = [];
+	let t = now();
+	if (type(names) == 'array') {
+		for (let n in names) {
+			if (!is_approval_file(n))
+				continue;
+			let txt = read_text(PENDING_DIR + '/' + n);
+			if (txt == null)
+				continue;
+			let d = null;
+			try {
+				d = json(txt);
+			} catch (e) {
+				d = null;
+			}
+			if (type(d) != 'object')
+				continue;
+			push(out, {
+				id: d.id ?? '',
+				status: d.status ?? '?',
+				tool: d.tool ?? '',
+				object: d.object ?? '',
+				method: d.method ?? '',
+				arguments: d.arguments ?? null,
+				created_at: d.created_at ?? 0,
+				approved_at: d.approved_at ?? 0,
+				expires_at: d.expires_at ?? 0,
+				requester: d.requester ?? '',
+				note: d.note ?? '',
+				expired: d.status == 'approved' && (d.expires_at ?? 0) <= t
+			});
+		}
+	}
+	sort(out, function(a, b) { return a.created_at - b.created_at; });
+	return { ok: true, approvals: out, now: t };
+}
+
+function approvals_approve(args) {
+	let id = args?.id;
+	if (!is_safe_name(id))
+		return { error: 'BAD_ID', detail: 'invalid approval id' };
+	let ttl = args?.ttl;
+	if (ttl == null)
+		ttl = APPROVAL_TTL_DEFAULT;
+	else
+		ttl = int(ttl);
+	if (type(ttl) != 'int' || ttl < 1)
+		ttl = 1;
+	if (ttl > APPROVAL_TTL_MAX)
+		ttl = APPROVAL_TTL_MAX;
+
+	let path = PENDING_DIR + '/approval-' + id + '.json';
+	let txt = read_text(path);
+	if (txt == null)
+		return { error: 'NOT_FOUND', detail: 'no approval request ' + id };
+	let doc = null;
+	try {
+		doc = json(txt);
+	} catch (e) {
+		return { error: 'BAD_RECORD', detail: e.message };
+	}
+	if (type(doc) != 'object' || doc.kind != 'approval')
+		return { error: 'BAD_RECORD', detail: 'not an approval record' };
+
+	let t = now();
+	doc.status = 'approved';
+	doc.approved_at = t;
+	doc.expires_at = t + ttl;
+	if (!write_file_atomic(path, sprintf('%J', doc)))
+		return { error: 'WRITE_FAILED', detail: 'cannot update approval record' };
+	return { ok: true, id: id, status: 'approved', expires_at: doc.expires_at, ttl: ttl };
+}
+
+function approvals_deny(args) {
+	let id = args?.id;
+	if (!is_safe_name(id))
+		return { error: 'BAD_ID', detail: 'invalid approval id' };
+	let path = PENDING_DIR + '/approval-' + id + '.json';
+	let st = fs.stat(path);
+	if (type(st) != 'object' || st.type != 'file')
+		return { error: 'NOT_FOUND', detail: 'no approval request ' + id };
+	if (!fs.unlink(path))
+		return { error: 'DELETE_FAILED', detail: 'cannot remove approval record' };
+	return { ok: true, id: id, status: 'denied' };
+}
+
+function do_reload() {
+	return { ok: true, reloaded: reload_mcpd() };
+}
+
+function library_order() {
+	let man = read_manifest();
+	let libs = list_libraries();
+	let modes = {};
+	for (let n in man.primary)
+		modes[n] = 'primary';
+	for (let n in man.fallback)
+		modes[n] = 'fallback';
+	let unlisted = [];
+	for (let n in libs)
+		if (modes[n] == null)
+			push(unlisted, n);
+	return {
+		ok: true,
+		manifest: man.exists,
+		primary: man.primary,
+		fallback: man.fallback,
+		libraries: libs,
+		unlisted: unlisted
+	};
+}
+
+function set_library_order(args) {
+	let raw = args?.order;
+	if (type(raw) != 'string')
+		return { error: 'BAD_ORDER', detail: 'order must be a JSON string' };
+	if (raw == '') {
+		let st = fs.stat(manifest_path());
+		if (type(st) == 'object' && st.type == 'file') {
+			if (!fs.unlink(manifest_path()))
+				return { error: 'WRITE_FAILED', detail: 'cannot remove ' + manifest_path() };
+		}
+		return { ok: true, manifest: false, reloaded: reload_mcpd() };
+	}
+	let doc = null;
+	try {
+		doc = json(raw);
+	} catch (e) {
+		return { error: 'BAD_JSON', detail: e.message };
+	}
+	if (type(doc) != 'object')
+		return { error: 'BAD_ORDER', detail: 'order must be a JSON object' };
+	let p = doc.primary ?? [];
+	let f = doc.fallback ?? [];
+	if (type(p) != 'array' || type(f) != 'array')
+		return { error: 'BAD_ORDER', detail: 'primary and fallback must be arrays' };
+	let installed = {};
+	for (let n in list_libraries())
+		installed[n] = true;
+	let seen = {};
+	let primary = [];
+	let fallback = [];
+	for (let n in p) {
+		if (type(n) != 'string' || !is_safe_name(n))
+			return { error: 'BAD_NAME', detail: 'invalid library name in order' };
+		if (installed[n] == null)
+			return { error: 'NOT_FOUND', detail: 'no rule library ' + n };
+		if (seen[n] != null)
+			return { error: 'DUP', detail: 'library listed twice: ' + n };
+		seen[n] = true;
+		push(primary, n);
+	}
+	for (let n in f) {
+		if (type(n) != 'string' || !is_safe_name(n))
+			return { error: 'BAD_NAME', detail: 'invalid library name in order' };
+		if (installed[n] == null)
+			return { error: 'NOT_FOUND', detail: 'no rule library ' + n };
+		if (seen[n] != null)
+			return { error: 'DUP', detail: 'library listed twice: ' + n };
+		seen[n] = true;
+		push(fallback, n);
+	}
+	if (!write_manifest(primary, fallback))
+		return { error: 'WRITE_FAILED', detail: 'cannot write ' + manifest_path() };
+	return { ok: true, manifest: true, reloaded: reload_mcpd() };
+}
+
+function is_sync_file(v) {
+	if (type(v) != 'string' || length(v) < 1 || length(v) > 96)
+		return false;
+	return match(v, /^[A-Za-z0-9][A-Za-z0-9._-]*\.conf$/) != null;
+}
+
+function valid_sync_url(v) {
+	if (type(v) != 'string' || length(v) < 8 || length(v) > 512)
+		return false;
+	if (match(v, /[ \t\r\n]/))
+		return false;
+	return substr(v, 0, 8) == 'https://' || substr(v, 0, 7) == 'http://' ||
+	       substr(v, 0, 7) == 'file://';
+}
+
+function parse_sync_conf(txt) {
+	let out = { kind: '', name: '', url: '', enabled: true, sha256: '', token: '', token_file: '' };
+	if (type(txt) != 'string')
+		return out;
+	for (let raw in split(txt, '\n')) {
+		let line = trim(raw);
+		if (line == '' || substr(line, 0, 1) == '#')
+			continue;
+		let m = match(line, /^([A-Za-z0-9_]+)[ \t]*=[ \t]*(.*)$/);
+		if (!m)
+			continue;
+		let k = m[1];
+		let v = trim(m[2]);
+		if (k == 'KIND')
+			out.kind = v;
+		else if (k == 'NAME')
+			out.name = v;
+		else if (k == 'URL')
+			out.url = v;
+		else if (k == 'ENABLED')
+			out.enabled = (v != '0' && v != 'false' && v != 'no');
+		else if (k == 'SHA256')
+			out.sha256 = v;
+		else if (k == 'TOKEN')
+			out.token = v;
+		else if (k == 'TOKEN_FILE')
+			out.token_file = v;
+	}
+	return out;
+}
+
+function read_sync_conf_file(path) {
+	let txt = read_text(path);
+	return txt == null ? null : parse_sync_conf(txt);
+}
+
+function find_sync_conf(kind, name) {
+	let names = fs.lsdir(SYNC_CONF_DIR);
+	if (type(names) != 'array')
+		return null;
+	for (let n in names) {
+		if (!is_sync_file(n))
+			continue;
+		let d = read_sync_conf_file(SYNC_CONF_DIR + '/' + n);
+		if (d != null && d.kind == kind && d.name == name)
+			return { file: n, conf: d };
+	}
+	return null;
+}
+
+function list_sync_sources() {
+	let sources = [];
+	let names = fs.lsdir(SYNC_CONF_DIR);
+	if (type(names) == 'array') {
+		names = sort(names);
+		for (let n in names) {
+			if (!is_sync_file(n))
+				continue;
+			let st = fs.stat(SYNC_CONF_DIR + '/' + n);
+			if (type(st) != 'object' || st.type != 'file')
+				continue;
+			let d = read_sync_conf_file(SYNC_CONF_DIR + '/' + n);
+			if (d == null)
+				continue;
+			push(sources, {
+				file: n,
+				kind: d.kind,
+				name: d.name,
+				url: d.url,
+				enabled: d.enabled,
+				sha256: d.sha256,
+				// Never expose the token itself, only whether one is configured.
+				// 只暴露是否已配置令牌,绝不把令牌内容发给前端。
+				token_set: d.token != '' || d.token_file != ''
+			});
+		}
+	}
+	let interval = 21600;
+	let txt = read_text(SYNC_CONF);
+	if (type(txt) == 'string') {
+		for (let raw in split(txt, '\n')) {
+			let m = match(trim(raw), /^SYNC_INTERVAL[ \t]*=[ \t]*([0-9]+)/);
+			if (m)
+				interval = int(m[1]);
+		}
+	}
+	return {
+		ok: true,
+		interval: interval,
+		conf_dir: SYNC_CONF_DIR,
+		sources: sources,
+		defaults: { acl: DEFAULT_ACL_REPO, hints: DEFAULT_HINTS_REPO }
+	};
+}
+
+function save_sync_source(args) {
+	let kind = args?.kind;
+	if (kind != 'acl' && kind != 'hints')
+		return { error: 'BAD_KIND', detail: "kind must be 'acl' or 'hints'" };
+	let name = args?.name;
+	if (!is_safe_name(name))
+		return { error: 'BAD_NAME', detail: 'library name must match [A-Za-z0-9][A-Za-z0-9._-]*' };
+	let url = args?.url;
+	if (!valid_sync_url(url))
+		return { error: 'BAD_URL', detail: 'URL must start with http://, https:// or file:// and contain no whitespace' };
+	let enabled = args?.enabled;
+	enabled = (enabled == null) ? 1 : int(enabled);
+	if (enabled != 0 && enabled != 1)
+		return { error: 'BAD_ENABLED', detail: 'enabled must be 0 or 1' };
+
+	let existing = find_sync_conf(kind, name);
+	let old = existing?.conf ?? null;
+	let sha = args?.sha256;
+	if (type(sha) != 'string')
+		sha = old?.sha256 ?? '';
+	sha = trim(sha);
+	if (length(sha) > 0 && match(sha, /^[0-9a-fA-F]{64}$/) == null)
+		return { error: 'BAD_SHA', detail: 'sha256 must be 64 hex characters' };
+	let token = args?.token;
+	if (type(token) != 'string')
+		token = '';
+	if (length(token) > 256 || match(token, /[\r\n]/))
+		return { error: 'BAD_TOKEN', detail: 'token must be a single-line string of at most 256 characters' };
+
+	if (type(fs.stat(SYNC_CONF_DIR)) != 'object') {
+		if (fs.mkdir(SYNC_CONF_DIR, 448) == false)
+			return { error: 'WRITE_FAILED', detail: 'cannot create ' + SYNC_CONF_DIR };
+	}
+	if (fs.chmod(SYNC_CONF_DIR, 448) == false)
+		return { error: 'WRITE_FAILED', detail: 'cannot restrict ' + SYNC_CONF_DIR + ' permissions' };
+	let file = existing?.file ?? (kind + '-' + name + '.conf');
+	let tokenPath = SYNC_CONF_DIR + '/' + kind + '-' + name + '.token';
+	let tokenFile = '';
+	if (token != '') {
+		if (fs.writefile(tokenPath, token + '\n') == null)
+			return { error: 'WRITE_FAILED', detail: 'cannot write token file' };
+		if (fs.chmod(tokenPath, 384) == false) {
+			fs.unlink(tokenPath);
+			return { error: 'WRITE_FAILED', detail: 'cannot restrict token file permissions' };
+		}
+		tokenFile = tokenPath;
+	} else if (old != null && old.token_file != '' &&
+	           substr(old.token_file, 0, length(SYNC_CONF_DIR) + 1) == SYNC_CONF_DIR + '/') {
+		let st = fs.stat(old.token_file);
+		if (type(st) == 'object' && st.type == 'file')
+			tokenFile = old.token_file;
+	} else {
+		let st = fs.stat(tokenPath);
+		if (type(st) == 'object' && st.type == 'file')
+			tokenFile = tokenPath;
+	}
+
+	let lines = [ 'KIND=' + kind, 'NAME=' + name, 'URL=' + url, 'ENABLED=' + (enabled == 1 ? '1' : '0') ];
+	if (length(sha) > 0)
+		push(lines, 'SHA256=' + sha);
+	if (tokenFile != '')
+		push(lines, 'TOKEN_FILE=' + tokenFile);
+	let path = SYNC_CONF_DIR + '/' + file;
+	if (!write_file_atomic(path, join('\n', lines) + '\n'))
+		return { error: 'WRITE_FAILED', detail: 'cannot write ' + path };
+	fs.chmod(path, 384);
+	return {
+		ok: true,
+		file: file,
+		kind: kind,
+		name: name,
+		url: url,
+		enabled: enabled == 1,
+		sha256: sha,
+		token_set: tokenFile != ''
+	};
+}
+
+function delete_sync_source(args) {
+	let file = args?.file;
+	if (!is_sync_file(file))
+		return { error: 'BAD_FILE', detail: 'invalid sync config file name' };
+	let path = SYNC_CONF_DIR + '/' + file;
+	let st = fs.stat(path);
+	if (type(st) != 'object' || st.type != 'file')
+		return { error: 'NOT_FOUND', detail: 'no sync config ' + file };
+	let d = read_sync_conf_file(path);
+	if (d != null && d.token_file != '' &&
+	    substr(d.token_file, 0, length(SYNC_CONF_DIR) + 1) == SYNC_CONF_DIR + '/') {
+		let base = substr(d.token_file, length(SYNC_CONF_DIR) + 1);
+		if (match(base, /^[A-Za-z0-9][A-Za-z0-9._-]*\.token$/) != null) {
+			let tst = fs.stat(d.token_file);
+			if (type(tst) == 'object' && tst.type == 'file')
+				fs.unlink(d.token_file);
+		}
+	}
+	if (!fs.unlink(path))
+		return { error: 'DELETE_FAILED', detail: 'cannot remove ' + file };
+	return { ok: true, file: file };
+}
+
+function preview_files(dir, rel, depth, kind, out, budget) {
+	let names = fs.lsdir(dir);
+	if (type(names) != 'array')
+		return;
+	names = sort(names);
+	for (let n in names) {
+		if (budget.truncated || budget.files >= MAX_PREVIEW_FILES)
+			return;
+		if (type(n) != 'string' || substr(n, 0, 1) == '.')
+			continue;
+		let p = dir + '/' + n;
+		let r = rel == '' ? n : (rel + '/' + n);
+		let st = fs.stat(p);
+		if (type(st) != 'object')
+			continue;
+		if (st.type == 'directory') {
+			if (depth < 3)
+				preview_files(p, r, depth + 1, kind, out, budget);
+			continue;
+		}
+		if (st.type != 'file')
+			continue;
+		let ok = (kind == 'acl') ? match(n, /\.(acl|json)$/) : match(n, /\.json$/);
+		if (ok == null)
+			continue;
+		let content = read_text(p);
+		if (content == null)
+			continue;
+		let truncated = false;
+		if (length(content) > MAX_PREVIEW_FILE_BYTES) {
+			content = substr(content, 0, MAX_PREVIEW_FILE_BYTES);
+			truncated = true;
+		}
+		if (budget.bytes + length(content) > MAX_PREVIEW_BYTES) {
+			budget.truncated = true;
+			return;
+		}
+		budget.bytes += length(content);
+		budget.files += 1;
+		push(out, { file: r, size: st.size, content: content, truncated: truncated });
+	}
+}
+
+function preview_sync_source(args) {
+	let fileArg = args?.file;
+	let kind = '';
+	let name = '';
+	let url = '';
+	let confPath = '';
+	let sha = '';
+	let token = '';
+	if (type(fileArg) == 'string' && fileArg != '') {
+		if (!is_sync_file(fileArg))
+			return { error: 'BAD_FILE', detail: 'invalid sync config file name' };
+		confPath = SYNC_CONF_DIR + '/' + fileArg;
+		let st = fs.stat(confPath);
+		if (type(st) != 'object' || st.type != 'file')
+			return { error: 'NOT_FOUND', detail: 'no sync config ' + fileArg };
+		let d = read_sync_conf_file(confPath);
+		if (d == null)
+			return { error: 'BAD_CONF', detail: 'cannot read ' + confPath };
+		kind = d.kind;
+		name = d.name;
+		url = d.url;
+	} else {
+		kind = args?.kind;
+		if (kind != 'acl' && kind != 'hints')
+			return { error: 'BAD_KIND', detail: "kind must be 'acl' or 'hints'" };
+		name = args?.name;
+		if (!is_safe_name(name))
+			return { error: 'BAD_NAME', detail: 'library name must match [A-Za-z0-9][A-Za-z0-9._-]*' };
+		url = args?.url;
+		if (!valid_sync_url(url))
+			return { error: 'BAD_URL', detail: 'URL must start with http://, https:// or file://' };
+		sha = args?.sha256 ?? '';
+		if (type(sha) != 'string' || (length(sha) > 0 && match(sha, /^[0-9a-fA-F]{64}$/) == null))
+			return { error: 'BAD_SHA', detail: 'sha256 must be 64 hex characters' };
+		token = args?.token ?? '';
+		if (type(token) != 'string' || length(token) > 256 || match(token, /[\r\n]/))
+			return { error: 'BAD_TOKEN', detail: 'token must be a single-line string' };
+	}
+
+	let tmp = fs.mkdtemp('/tmp/mcpd-preview.XXXXXX');
+	if (tmp == null)
+		return { error: 'TEMP_FAILED', detail: 'cannot create temp directory' };
+	if (confPath == '') {
+		confPath = tmp + '/source.conf';
+		let lines = [ 'KIND=' + kind, 'NAME=' + name, 'URL=' + url ];
+		if (length(sha) > 0)
+			push(lines, 'SHA256=' + sha);
+		if (token != '') {
+			let tokenTmp = tmp + '/token';
+			if (fs.writefile(tokenTmp, token + '\n') == null) {
+				rm_tree(tmp);
+				return { error: 'TEMP_FAILED', detail: 'cannot write temp token' };
+			}
+			fs.chmod(tokenTmp, 384);
+			push(lines, 'TOKEN_FILE=' + tokenTmp);
+		} else {
+			let savedToken = SYNC_CONF_DIR + '/' + kind + '-' + name + '.token';
+			let st = fs.stat(savedToken);
+			if (type(st) == 'object' && st.type == 'file')
+				push(lines, 'TOKEN_FILE=' + savedToken);
+		}
+		if (fs.writefile(confPath, join('\n', lines) + '\n') == null) {
+			rm_tree(tmp);
+			return { error: 'TEMP_FAILED', detail: 'cannot write temp config' };
+		}
+		fs.chmod(confPath, 384);
+	}
+
+	let dest = tmp + '/out';
+	let p = fs.popen(MCP_SYNC_BIN + ' --preview ' + shellquote(confPath) + ' ' + shellquote(dest) + ' 2>&1');
+	if (!p) {
+		rm_tree(tmp);
+		return { error: 'PREVIEW_FAILED', detail: 'cannot run ' + MCP_SYNC_BIN };
+	}
+	let out = p.read('all');
+	let rc = p.close();
+	if (type(out) != 'string')
+		out = '';
+	if (rc != 0) {
+		let detail = trim(out);
+		rm_tree(tmp);
+		return { error: 'PREVIEW_FAILED', detail: detail != '' ? detail : 'mcp-sync preview failed' };
+	}
+	let files = [];
+	let budget = { files: 0, bytes: 0, truncated: false };
+	preview_files(dest, '', 0, kind, files, budget);
+	rm_tree(tmp);
+	return {
+		ok: true,
+		kind: kind,
+		name: name,
+		url: url,
+		files: files,
+		count: length(files),
+		truncated: budget.truncated,
+		output: trim(out)
+	};
+}
+
+function run_sync_source(args) {
+	let file = args?.file;
+	if (!is_sync_file(file))
+		return { error: 'BAD_FILE', detail: 'invalid sync config file name' };
+	let path = SYNC_CONF_DIR + '/' + file;
+	let st = fs.stat(path);
+	if (type(st) != 'object' || st.type != 'file')
+		return { error: 'NOT_FOUND', detail: 'no sync config ' + file };
+	let p = fs.popen(MCP_SYNC_BIN + ' ' + shellquote(path) + ' 2>&1');
+	if (!p)
+		return { error: 'SYNC_FAILED', detail: 'cannot run ' + MCP_SYNC_BIN };
+	let out = p.read('all');
+	let rc = p.close();
+	if (type(out) != 'string')
+		out = '';
+	return { ok: rc == 0, rc: rc, output: trim(out) };
+}
+
+// [意图] rpcd 的 ucode 插件会按 args 的类型提示校验 ubus 入参:
+// 未声明的键或类型不符的键会被拒绝为 UBUS_STATUS_INVALID_ARGUMENT。
+// Integer hints use 0 (blobmsg int type), string hints use 'string'.
+const methods = {
+	get_status: { call: function() { return get_status(); } },
+	list_rules: { call: function() { return list_rules(); } },
+	save_rule_file: {
+		args: { scope: 'string', library: 'string', file: 'string', content: 'string' },
+		call: function(req) { return save_rule_file(req?.args); }
+	},
+	delete_rule_file: {
+		args: { scope: 'string', library: 'string', file: 'string' },
+		call: function(req) { return delete_rule_file(req?.args); }
+	},
+	create_library: {
+		args: { name: 'string' },
+		call: function(req) { return create_library(req?.args); }
+	},
+	delete_library: {
+		args: { name: 'string' },
+		call: function(req) { return delete_library(req?.args); }
+	},
+	import_library: {
+		args: { bundle: 'string', name: 'string' },
+		call: function(req) { return import_library(req?.args); }
+	},
+	export_library: {
+		args: { name: 'string' },
+		call: function(req) { return export_library(req?.args); }
+	},
+	list_approvals: { call: function() { return approvals_list(); } },
+	get_library_order: { call: function() { return library_order(); } },
+	set_library_order: {
+		args: { order: 'string' },
+		call: function(req) { return set_library_order(req?.args); }
+	},
+	list_sync_sources: { call: function() { return list_sync_sources(); } },
+	save_sync_source: {
+		args: { kind: 'string', name: 'string', url: 'string', enabled: 0, sha256: 'string', token: 'string' },
+		call: function(req) { return save_sync_source(req?.args); }
+	},
+	delete_sync_source: {
+		args: { file: 'string' },
+		call: function(req) { return delete_sync_source(req?.args); }
+	},
+	preview_sync_source: {
+		args: { file: 'string', kind: 'string', name: 'string', url: 'string', sha256: 'string', token: 'string' },
+		call: function(req) { return preview_sync_source(req?.args); }
+	},
+	run_sync: {
+		args: { file: 'string' },
+		call: function(req) { return run_sync_source(req?.args); }
+	},
+	approve: {
+		args: { id: 'string', ttl: 0 },
+		call: function(req) { return approvals_approve(req?.args); }
+	},
+	deny: {
+		args: { id: 'string' },
+		call: function(req) { return approvals_deny(req?.args); }
+	},
+	reload: { call: function() { return do_reload(); } }
+};
+
+return { 'luci.mcpd': methods };

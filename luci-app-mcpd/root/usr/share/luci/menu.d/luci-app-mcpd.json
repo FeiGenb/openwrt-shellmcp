@@ -1,0 +1,57 @@
+{
+	"admin/services/mcpd": {
+		"title": "MCPd",
+		"order": 65,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-mcpd" ]
+		}
+	},
+
+	"admin/services/mcpd/rules": {
+		"title": "Rule files",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "mcpd/rules"
+		}
+	},
+
+	"admin/services/mcpd/approvals": {
+		"title": "Approvals",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "mcpd/approvals"
+		}
+	},
+
+	"admin/services/mcpd/libraries": {
+		"title": "Rule libraries",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "mcpd/libraries"
+		}
+	},
+
+	"admin/services/mcpd/status": {
+		"title": "Status",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "mcpd/status"
+		}
+	},
+
+	"admin/services/mcpd/sync": {
+		"title": "Repository sync",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "mcpd/sync"
+		}
+	}
+}

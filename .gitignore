@@ -1,0 +1,34 @@
+# 本机开发依赖(由 scripts/fetch-devdeps.sh 生成,不入库)
+/.devdeps/
+
+# 构建产物
+# [注意] 绝不要写裸的 `mcpd` —— .gitignore 里的模式对任意层级同名文件**和目录**
+# 都生效,那会把 mcpd/ 整个源码目录一起忽略掉(已踩过一次:首个提交里因此
+# 一份 C 源码都没有)。构建产物一律限定在 /build/ 下。
+/build/
+*.o
+*.a
+*.so
+*.so.*
+*.ipk
+*.apk
+# [注意] 不要写 `*.d` —— 它同样匹配目录名(after
+# `luci-app-mcpd/root/usr/share/rpcd/acl.d/`、`menu.d/`),会把 LuCI 的
+# ACL 与菜单 JSON 一起忽略掉。编译依赖 .d 文件都在 /build/ 下,已由上面覆盖。
+
+# 交叉编译 / 打包工作目录
+/openwrt-build/
+
+# 编辑器
+*.swp
+*~
+.vscode/
+.idea/
+compile_commands.json
+
+# 运行时
+*.log
+
+# 官方 MCP SDK 的本地解析链接(由 tests/e2e/README 说明)
+/tests/e2e/node_modules/
+__pycache__/

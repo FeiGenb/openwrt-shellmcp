@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "source": "auto",
+  "rules": [
+    {
+      "match": {"object": "network.interface.*", "method": "renew"},
+      "access": "write",
+      "rationale": "auto 试图免确认放行,但 core 的 confirm 必须压过它"
+    },
+    {
+      "match": {"object": "network.interface.*", "method": "dump"},
+      "access": "write",
+      "rationale": "auto allow 优先级高于 core allow"
+    }
+  ],
+  "deny": [
+    {"match": {"object": "system", "method": "reboot"}, "access": "deny"}
+  ]
+}

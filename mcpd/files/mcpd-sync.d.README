@@ -1,0 +1,67 @@
+# mcpd-sync source configuration / mcpd-sync 来源配置
+#
+# Put one <name>.conf file per ACL or hints library in this directory. The
+# directory is installed 0700 and token files here must be 0600, root-owned.
+# 每个 ACL 或 hints 规则库在本目录放一个 <名字>.conf 文件。目录权限 0700,
+# 此处的令牌文件必须为 0600 且属主为 root。
+#
+#   KIND=acl
+#   NAME=community-rules
+#   URL=https://git.example/OWNER/REPO      # page URL is accepted ...
+#   # URL=https://git.example/api/v1/repos/OWNER/REPO/archive/main.tar.gz
+#   ENABLED=1                               # 0 skips --all/--daemon
+#   SHA256=<sha256 of the archive, optional>
+#   TOKEN_FILE=/etc/mcpd/sync.d/community-rules.token
+#
+# KIND is "acl" or "hints". NAME becomes the directory under
+# /usr/share/mcp/acl/auto/<NAME>/ or /usr/share/mcp/hints/auto/<NAME>/.
+# KIND 为 "acl" 或 "hints"。NAME 会成为
+# /usr/share/mcp/acl/auto/<NAME>/ 或 /usr/share/mcp/hints/auto/<NAME>/ 目录名。
+#
+# URL may be a repository page URL or a direct archive URL. Page URLs are
+# resolved per provider (run "mcp-sync --resolve-url <URL>" to see the result):
+#   Forgejo/Gitea (default)  <scheme>://<host>/api/v1/repos/O/R/archive/main.tar.gz
+#   GitHub / github.*        api.github.com/repos/O/R/tarball/HEAD
+#                            (github.* -> /api/v3/repos/O/R/tarball/HEAD)
+#   GitLab / gitlab.*        <host>/api/v4/projects/<url-encoded path>/repository/archive.tar.gz
+#   Gitee                    https://gitee.com/O/R/repository/archive/HEAD.tar.gz
+# Archive URLs (*.tar.gz/*.tgz/*.tar/*.zip) and file:// paths are used as-is.
+# 来源 URL 可填仓库页面地址或归档直链;页面地址按平台改写成归档 API
+# (可用 mcp-sync --resolve-url <URL> 查看结果),归档直链与 file:// 原样使用。
+#
+# Private repositories: in the web UI create a token with repository read
+# permission (Forgejo/Gitea: Settings -> Applications -> Generate new token;
+# GitHub: fine-grained token with Contents: read; GitLab: read_repository),
+# then put ONLY the token text in a root-owned file with mode 0600 (TOKEN_FILE
+# above). Do NOT put user:password or a token into URL. The token is sent in the
+# Authorization request header; the curl path passes it through stdin config so
+# it does not appear in URL, config, logs or the process argument list. You can
+# also set it from LuCI -> Services -> MCPd -> Repository sync ("Access token"
+# field), which stores it in a 0600 file and never echoes it back.
+# 私有仓库(Forgejo/Gitea):先在网页 Settings -> Applications -> Generate new
+# token 生成有仓库读取权限的令牌,再把令牌文本(只此一行)写入 root 所有、权限
+# 0600 的文件(如 TOKEN_FILE)。不要把用户名密码或令牌拼进 URL。令牌通过
+# Authorization 头(GitLab 为 PRIVATE-TOKEN)发送(curl 路径经 stdin 配置传入,
+# 不写入 URL、配置、日志或进程参数)。也可在 LuCI 的 Services -> MCPd -> Repository sync 的
+# "Access token" 字段填写,后端会保存为 0600 文件且不再回显。
+#
+# The archive must be a tar.gz whose top-level directory (or root) contains
+# *.acl files (KIND=acl) or *.json hint files (KIND=hints). After download,
+# mcp-sync validates the content with "mcpd --check-acl" or "mcpd --check-hints"
+# before replacing the installed copy, then calls "ubus call mcpd reload".
+# 归档必须是 tar.gz,其顶层目录(或根)包含 *.acl(KIND=acl)或 *.json hint 文件
+# (KIND=hints)。下载后 mcp-sync 先用 "mcpd --check-acl" 或 "mcpd --check-hints"
+# 校验,再替换已安装副本,最后调用 "ubus call mcpd reload"。
+#
+# Package-aware filtering: an optional root file "requires.conf" in the
+# library archive maps path globs to packages ("<path-glob> <package> ...").
+# Matching files are kept only when every listed package is installed (apk
+# database /lib/apk/db/installed or opkg status /usr/lib/opkg/status, including
+# provides names). Unlisted files are generic and always kept. The manifest is
+# removed before installation. MCP_INSTALLED_PACKAGES_FILE overrides the
+# database path for tests/custom images.
+# 按软件包过滤:库归档根目录可选文件 requires.conf 把路径通配符映射到软件包
+# ("<path-glob> <package> ...")。所列软件包全部已安装时才保留匹配文件(读取
+# apk 数据库 /lib/apk/db/installed 或 opkg 状态 /usr/lib/opkg/status,含 provides
+# 名称);未列出的文件是通用文件始终保留。清单在安装前移除。测试/自定义镜像可用
+# MCP_INSTALLED_PACKAGES_FILE 覆盖数据库路径。

@@ -1,0 +1,4 @@
+# auto 层的文本格式夹具。意图:证明 auto 压不过 core 的 confirm / deny。
+write  network.interface.*  renew   # 试图免确认,不得压过 core 的 confirm
+write  network.interface.*  dump    # auto allow 应压过 core allow
+deny   system               board   # deny 行一律进 core-deny 层

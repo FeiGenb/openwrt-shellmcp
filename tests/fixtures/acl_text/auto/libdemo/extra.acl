@@ -1,0 +1,5 @@
+# 规则库子目录夹具:证明加载器会递归读取 acl/auto/<库名>/ 下的规则。
+# Rule-library subdirectory fixture: proves the loader recurses into
+# acl/auto/<lib>/.
+read   acme.*        get
+write  acme.thing    set    confirm   # 需要人工确认

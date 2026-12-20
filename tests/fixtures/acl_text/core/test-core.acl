@@ -1,0 +1,14 @@
+# 文本格式 ACL 夹具。一行一条,便于 diff 与注释。
+# Text-format ACL fixture: one rule per line.
+
+read   ubus                  list          # 自省:仅返回对象名
+read   network.interface.*   status
+write  network.interface.*   renew   confirm   # 必须人工确认
+write  network.interface.*   dump
+deny   system                reboot
+
+# 下面几行是格式错误,解析器应当告警并跳过,绝不部分生效。
+bogus  foo  bar
+read   only-two-tokens
+write  x  y  zzz
+read   x  y  confirm  extra

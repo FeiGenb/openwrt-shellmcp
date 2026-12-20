@@ -1,0 +1,136 @@
+{
+  "version": "1.0",
+  "source": "core",
+  "rules": [
+    {
+      "match": {
+        "object": "ubus",
+        "method": "list"
+      },
+      "access": "read",
+      "rationale": "自省调用:只返回对象名列表,无副作用"
+    },
+    {
+      "match": {
+        "object": "ubus",
+        "method": "describe"
+      },
+      "access": "read",
+      "rationale": "自省调用:只返回方法签名"
+    },
+    {
+      "match": {
+        "object": "network.interface.*",
+        "method": "status"
+      },
+      "access": "read",
+      "rationale": "只读查询:连接状态、地址、DNS"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "get"
+      },
+      "access": "read",
+      "rationale": "读取单个配置值"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "show"
+      },
+      "access": "read",
+      "rationale": "导出配置树"
+    },
+    {
+      "match": {
+        "object": "network.interface.*",
+        "method": "renew"
+      },
+      "access": "write",
+      "confirm": true,
+      "rationale": "会短暂断网,需要用户确认;auto 不得免掉这一步"
+    },
+    {
+      "match": {
+        "object": "network.interface.*",
+        "method": "dump"
+      },
+      "access": "read",
+      "rationale": "core 的普通允许,用于验证 auto allow 能压过它"
+    },
+    {
+      "match": {
+        "object": "mcp",
+        "method": "propose_hint"
+      },
+      "access": "write",
+      "rationale": "元操作:只写语义说明"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "set"
+      },
+      "access": "write",
+      "rationale": "fixture: exercises the write path"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "commit"
+      },
+      "access": "write",
+      "rationale": "fixture: exercises the write path"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "apply"
+      },
+      "access": "write",
+      "rationale": "fixture: exercises the write path"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "confirm"
+      },
+      "access": "write",
+      "rationale": "fixture: exercises the write path"
+    },
+    {
+      "match": {
+        "object": "uci",
+        "method": "revert"
+      },
+      "access": "write",
+      "rationale": "fixture: exercises the write path"
+    },
+    {
+      "match": {
+        "object": "mcp",
+        "method": "propose_acl"
+      },
+      "access": "write",
+      "rationale": "fixture: exercises the proposal path"
+    },
+    {
+      "match": {
+        "object": "plugin.demo",
+        "method": "status"
+      },
+      "access": "read",
+      "rationale": "plugin tool fixture: dedicated read tool is allowed"
+    }
+  ],
+  "deny": [
+    {
+      "match": {
+        "object": "system",
+        "method": "*"
+      },
+      "access": "deny"
+    }
+  ]
+}

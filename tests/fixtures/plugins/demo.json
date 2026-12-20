@@ -1,0 +1,34 @@
+{
+  "version": "1.0",
+  "name": "demo",
+  "description": "Fixture plugin declaring dedicated tools",
+  "tools": [
+    {
+      "name": "status",
+      "description": "Read demo status through a dedicated tool",
+      "readonly": true,
+      "schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "ubus": {
+        "object": "demo",
+        "method": "status"
+      }
+    },
+    {
+      "name": "dangerous",
+      "description": "Write-level probe with no ACL rule",
+      "schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "ubus": {
+        "object": "demo",
+        "method": "dangerous"
+      }
+    }
+  ]
+}

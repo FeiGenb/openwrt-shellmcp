@@ -1,0 +1,491 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "(empty file)"
+msgstr "（空文件）"
+
+msgid "(empty)"
+msgstr "（空）"
+
+msgid "(none)"
+msgstr "（无）"
+
+msgid "(preview truncated)"
+msgstr "（预览已截断）"
+
+msgid "(truncated)"
+msgstr "（已截断）"
+
+msgid "A Forgejo/Gitea repository page URL or an archive (.tar.gz) URL. Repository page URLs are converted to the API archive URL of the main branch."
+msgstr "Forgejo/Gitea 仓库网页地址或归档（.tar.gz）地址。仓库网页地址会自动改写为主分支的 API 归档地址。"
+
+msgid "A repository page URL (Forgejo/Gitea, GitHub, GitLab, Gitee) or a direct archive (.tar.gz/.tgz/.tar/.zip) URL. Page URLs are converted to the platform archive API; a plain non-github/gitlab host defaults to the Forgejo/Gitea main-branch API."
+msgstr "仓库页面地址（Forgejo/Gitea、GitHub、GitLab、Gitee）或归档直链（.tar.gz/.tgz/.tar/.zip）。页面地址会按平台改写成归档 API；非 github/gitlab 的普通主机默认走 Forgejo/Gitea 的 main 分支 API。"
+
+msgid "ACL"
+msgstr "ACL（访问控制）"
+
+msgid "ACL rule library"
+msgstr "ACL 规则库（ACL rule library）"
+
+msgid "Access token (optional)"
+msgstr "访问令牌（可选）"
+
+msgid "Access token for private repositories (optional)"
+msgstr "私有仓库访问令牌（可选）"
+
+msgid "Actions"
+msgstr "操作"
+
+msgid "Add to fallback"
+msgstr "加入候补（fallback）"
+
+msgid "Add to primary"
+msgstr "加入优先（primary）"
+
+msgid "Approvals"
+msgstr "审批（Approvals）"
+
+msgid "Approve"
+msgstr "批准（Approve）"
+
+msgid "Approved %s"
+msgstr "已批准 %s"
+
+msgid "Arguments"
+msgstr "参数（Arguments）"
+
+msgid "Auto sync"
+msgstr "自动同步"
+
+msgid "Automatic sync"
+msgstr "自动同步"
+
+msgid "Automatically sync this source in the background"
+msgstr "在后台自动同步此来源"
+
+msgid "Background sync runs every %d seconds (SYNC_INTERVAL in /etc/mcpd/sync.conf). Private repositories use a read-only token saved in a 0600 file under /etc/mcpd/sync.d/."
+msgstr "后台同步每 %d 秒运行一次（/etc/mcpd/sync.conf 的 SYNC_INTERVAL）。私有仓库使用 /etc/mcpd/sync.d/ 下 0700 目录中的 0600 只读令牌文件（仅 root 可读）。"
+
+msgid "Bundle format: a JSON object with a library name and a files map:"
+msgstr "导入包（Bundle）格式：含规则库名与 files 映射的 JSON 对象："
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Choose a bundle file or paste its JSON first"
+msgstr "请先选择导入包（bundle）文件或粘贴其 JSON"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Configure repositories for ACL rule libraries and Hints libraries. The mcp-sync service downloads, validates with mcpd --check-acl / --check-hints, installs the files and reloads mcpd."
+msgstr "配置 ACL 规则库与 Hints 库的仓库。mcp-sync 服务负责下载、通过 mcpd --check-acl / --check-hints 校验、安装文件并重载 mcpd。"
+
+msgid "Configured sync sources"
+msgstr "已配置的同步来源"
+
+msgid "Core malformed lines"
+msgstr "核心（core）畸形行"
+
+msgid "Core rule files"
+msgstr "核心（core）规则文件"
+
+msgid "Core rules"
+msgstr "核心（core）规则"
+
+msgid "Create a library"
+msgstr "新建规则库"
+
+msgid "Create a read-only token in Forgejo/Gitea (Settings -> Applications -> Generate new token), GitHub (fine-grained token with Contents: read), GitLab (read_repository; sent as PRIVATE-TOKEN) or Gitee (projects read). Leave empty while editing to keep the saved token."
+msgstr "在 Forgejo/Gitea（Settings -> Applications -> Generate new token）、GitHub（仅 Contents: read 的 fine-grained 令牌）、GitLab（read_repository，用 PRIVATE-TOKEN 发送）或 Gitee（仓库读取权限）生成只读令牌。编辑时留空即保留已保存的令牌。"
+
+msgid "Create a token with repository read permission in Forgejo/Gitea (Settings -> Applications -> Generate new token). Leave empty while editing to keep the saved token."
+msgstr "在 Forgejo/Gitea 生成具有仓库读取权限的令牌（Settings -> Applications -> Generate new token）。编辑时留空即保留已保存的令牌。"
+
+msgid "Create file"
+msgstr "新建文件"
+
+msgid "Create library"
+msgstr "新建规则库"
+
+msgid "Created"
+msgstr "已创建"
+
+msgid "Created %s"
+msgstr "已创建 %s"
+
+msgid "Created library %s"
+msgstr "已创建规则库 %s"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Delete %s?"
+msgstr "删除 %s？"
+
+msgid "Delete library %s and all of its rule files?"
+msgstr "删除规则库 %s 及其全部规则文件？"
+
+msgid "Delete rule file"
+msgstr "删除规则文件"
+
+msgid "Delete rule library"
+msgstr "删除规则库"
+
+msgid "Delete sync source"
+msgstr "删除同步来源"
+
+msgid "Delete sync source %s? Installed files are kept; only the download configuration and its token are removed."
+msgstr "删除同步来源 %s？已安装的文件会保留，仅删除下载配置及其令牌。"
+
+msgid "Deleted %s"
+msgstr "已删除 %s"
+
+msgid "Deleted library %s"
+msgstr "已删除规则库 %s"
+
+msgid "Deleted sync source %s"
+msgstr "已删除同步来源 %s"
+
+msgid "Denied %s"
+msgstr "已拒绝 %s"
+
+msgid "Deny"
+msgstr "拒绝（Deny）"
+
+msgid "Deny %s? The AI call stays refused."
+msgstr "拒绝 %s？AI 的此次调用将保持被拒绝。"
+
+msgid "Deny approval request"
+msgstr "拒绝审批请求（Deny）"
+
+msgid "Disable auto sync"
+msgstr "停用自动同步"
+
+msgid "Disabled automatic sync"
+msgstr "已停用自动同步"
+
+msgid "Download URL"
+msgstr "下载地址"
+
+msgid "Enable auto sync"
+msgstr "启用自动同步"
+
+msgid "Enabled automatic sync"
+msgstr "已启用自动同步"
+
+msgid "Enter a file name first"
+msgstr "请先输入文件名"
+
+msgid "Enter a library name first"
+msgstr "请先输入规则库名"
+
+msgid "Enter a repository URL first"
+msgstr "请先输入仓库 URL"
+
+msgid "Expires"
+msgstr "过期时间（Expires）"
+
+msgid "Export JSON"
+msgstr "导出 JSON"
+
+msgid "Exported %s"
+msgstr "已导出 %s"
+
+msgid "Fallback libraries (tried after primary)"
+msgstr "候补库（Fallback libraries，在 primary 之后尝试）"
+
+msgid "Fetch preview"
+msgstr "获取预览"
+
+msgid "Fetched %d file(s):"
+msgstr "已获取 %d 个文件："
+
+msgid "File names"
+msgstr "文件名"
+
+msgid "Files"
+msgstr "文件数"
+
+msgid "For private repositories: a read-only access token stored in a root-only 0600 file and sent in the Authorization header. Never shown again after saving."
+msgstr "用于私有仓库：只读访问令牌保存于仅 root 可读的 0600 文件，并通过 Authorization 头发送。保存后不再显示。"
+
+msgid "Hints"
+msgstr "Hints（提示）"
+
+msgid "Hints (core / auto)"
+msgstr "提示（Hints）(core / auto)"
+
+msgid "Hints library"
+msgstr "Hints 库（Hints library）"
+
+msgid "Import a library bundle"
+msgstr "导入规则库包（bundle）"
+
+msgid "Import library"
+msgstr "导入规则库"
+
+msgid "Imported %s"
+msgstr "已导入 %s"
+
+msgid "Installed libraries"
+msgstr "已安装规则库（Installed libraries）"
+
+msgid "Installed under %s/auto/<name>/. Letters, digits, dots, underscores and dashes only."
+msgstr "安装到 %s/auto/<name>/。仅允许字母、数字、点、下划线和短横线。"
+
+msgid "Leave empty to keep the saved token"
+msgstr "留空以保留已保存的令牌"
+
+msgid "Library"
+msgstr "规则库"
+
+msgid "Library %s"
+msgstr "规则库 %s"
+
+msgid "Library name"
+msgstr "库名"
+
+msgid "Load into form"
+msgstr "载入表单"
+
+msgid "Loaded %s into the form above"
+msgstr "已将 %s 载入上方表单"
+
+msgid "Loading order"
+msgstr "加载顺序（Loading order）"
+
+msgid "MCPd"
+msgstr "MCPd"
+
+msgid "MCPd approval queue"
+msgstr "MCPd 审批队列（Approval queue）"
+
+msgid "MCPd repository sync"
+msgstr "MCPd 仓库同步"
+
+msgid "MCPd rule files"
+msgstr "MCPd 规则文件（Rule files）"
+
+msgid "MCPd rule libraries"
+msgstr "MCPd 规则库（Rule libraries）"
+
+msgid "MCPd status"
+msgstr "MCPd 状态（Status）"
+
+msgid "Malformed"
+msgstr "畸形行（Malformed）"
+
+msgid "Method"
+msgstr "方法（Method）"
+
+msgid "No approval requests are waiting."
+msgstr "当前没有等待处理的审批请求。"
+
+msgid "No core rule files found."
+msgstr "未找到核心（core）规则文件。"
+
+msgid "No libraries.conf: all installed libraries are loaded in name order. Saving an order below creates libraries.conf."
+msgstr "没有 libraries.conf：全部已安装规则库按名称顺序加载。保存下面的顺序会创建 libraries.conf。"
+
+msgid "No response from rpcd"
+msgstr "rpcd 无响应"
+
+msgid "No rule files found in the repository."
+msgstr "仓库中未找到规则文件。"
+
+msgid "No rule libraries installed."
+msgstr "尚未安装规则库。"
+
+msgid "No sync sources configured."
+msgstr "尚未配置同步来源。"
+
+msgid "Note"
+msgstr "备注（Note）"
+
+msgid "OK"
+msgstr "正常（OK）"
+
+msgid "One rule per line: access object-glob method-glob [confirm]. Rules are layered by directory; inside a layer the first match wins, and core deny rules cannot be overridden by rule libraries."
+msgstr "每行一条规则：access object-glob method-glob [confirm]。规则按目录分层；同一层内先匹配者生效，核心（core）deny 规则不能被规则库覆盖。"
+
+msgid "Operation failed"
+msgstr "操作失败"
+
+msgid "Optional sha256 of the downloaded archive"
+msgstr "可选：下载归档的 SHA256"
+
+msgid "Pending approvals"
+msgstr "待处理审批（Pending approvals）"
+
+msgid "Plugin tools"
+msgstr "插件工具（Plugin tools）"
+
+msgid "Preview fetched rule content"
+msgstr "预览抓取到的规则内容"
+
+msgid "Primary libraries (tried first)"
+msgstr "优先库（Primary libraries，先尝试）"
+
+msgid "Private repositories: use the repository page URL (for example https://git.example.com/OWNER/REPO) and provide a read-only access token. The URL is fetched as https://git.example.com/api/v1/repos/OWNER/REPO/archive/main.tar.gz; never put credentials in the URL."
+msgstr "私有仓库：填仓库页面地址（例如 https://git.example.com/OWNER/REPO）并填写只读访问令牌。实际抓取地址为 https://git.example.com/api/v1/repos/OWNER/REPO/archive/main.tar.gz；不要把凭据写进 URL。"
+
+msgid "Private repositories: use the repository page URL and provide a read-only access token. The URL is converted to the platform archive API (Forgejo/Gitea, GitHub, GitLab, Gitee; self-hosted github.* uses /api/v3 and gitlab.* uses /api/v4). Tokens are kept in root-only 0600 files; never put credentials in the URL."
+msgstr "私有仓库：填仓库页面地址并提供只读访问令牌。URL 会按平台改写成归档 API（Forgejo/Gitea、GitHub、GitLab、Gitee；自部署 github.* 用 /api/v3，gitlab.* 用 /api/v4）。令牌保存在仅 root 可读的 0600 文件中；不要把凭据写进 URL。"
+
+msgid "Reload mcpd"
+msgstr "重载 mcpd（Reload）"
+
+msgid "Reload signalled; mcpd is not running"
+msgstr "已发出重载信号；mcpd 当前未运行"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Removed libraries.conf; legacy name order is active"
+msgstr "已移除 libraries.conf；现在使用旧的名称顺序"
+
+msgid "Repository providing ACL rule libraries. ACL rules are the sole authorization source and core deny rules still always win."
+msgstr "提供 ACL 规则库的仓库。ACL 规则是唯一授权来源，且核心 deny 规则始终优先。"
+
+msgid "Repository providing extra hints. Hints only improve tool understanding; they never grant permissions."
+msgstr "提供额外 Hints 的仓库。Hints 只改善工具理解，绝不授予权限。"
+
+msgid "Repository sync"
+msgstr "仓库同步"
+
+msgid "Requester"
+msgstr "请求方（Requester）"
+
+msgid "Rule files"
+msgstr "规则文件（Rule files）"
+
+msgid "Rule libraries"
+msgstr "规则库（Rule libraries）"
+
+msgid "Rule libraries live under /usr/share/mcp/acl/auto/<name>/ and are loaded after the core rules. Core deny rules always win over any library."
+msgstr "规则库位于 /usr/share/mcp/acl/auto/<name>/，在核心（core）规则之后加载。核心 deny 规则始终高于任何规则库。"
+
+msgid "Rules"
+msgstr "规则"
+
+msgid "SHA256 (optional)"
+msgstr "SHA256（可选）"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Save and sync now"
+msgstr "保存并立即同步"
+
+msgid "Save order"
+msgstr "保存顺序"
+
+msgid "Save source"
+msgstr "保存来源"
+
+msgid "Saved %s"
+msgstr "已保存 %s"
+
+msgid "Saved library order"
+msgstr "已保存规则库顺序"
+
+msgid "Saved sync source %s"
+msgstr "已保存同步来源 %s"
+
+msgid "State"
+msgstr "状态"
+
+msgid "Status"
+msgstr "状态（Status）"
+
+msgid "Sync completed."
+msgstr "同步完成。"
+
+msgid "Sync failed."
+msgstr "同步失败。"
+
+msgid "Sync now"
+msgstr "立即同步"
+
+msgid "Sync result"
+msgstr "同步结果"
+
+msgid "TTL (s)"
+msgstr "有效期（TTL，秒）"
+
+msgid "The core rule directory does not parse cleanly:"
+msgstr "核心（core）规则目录解析不干净："
+
+msgid "These libraries are ignored while libraries.conf exists."
+msgstr "存在 libraries.conf 时，这些规则库会被忽略。"
+
+msgid "This library has no rule files yet."
+msgstr "此规则库暂无规则文件。"
+
+msgid "To fallback"
+msgstr "改为候补（fallback）"
+
+msgid "To primary"
+msgstr "改为优先（primary）"
+
+msgid "Token"
+msgstr "令牌"
+
+msgid "Tool"
+msgstr "工具（Tool）"
+
+msgid "Tool calls stopped by a confirm rule wait here. Approving a request lets the AI retry the same call with the approval id as its \"approval\" argument."
+msgstr "被 confirm 规则拦下的工具调用会在这里等待。批准后，AI 可以带上该审批 id 作为 \"approval\" 参数重试同一调用。"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "URL"
+msgstr "地址"
+
+msgid "Unknown error"
+msgstr "未知错误"
+
+msgid "Unlisted libraries"
+msgstr "未列出规则库（Unlisted libraries）"
+
+msgid "Use legacy name order"
+msgstr "使用旧名称顺序"
+
+msgid "approved, expires in %d s"
+msgstr "已批准，剩余 %d 秒过期"
+
+msgid "configured"
+msgstr "已配置"
+
+msgid "disabled"
+msgstr "已停用"
+
+msgid "enabled"
+msgstr "已启用"
+
+msgid "expired"
+msgstr "已过期"
+
+msgid "libraries.conf is active: only the libraries listed below are loaded, in this order. Primary libraries are tried before fallback libraries; the first match in the auto layer wins."
+msgstr "libraries.conf 已生效：仅下列规则库按此顺序加载。优先（primary）库先于候补（fallback）库尝试；auto 层内先匹配者生效。"
+
+msgid "mcpd binary"
+msgstr "mcpd 可执行文件"
+
+msgid "mcpd reloaded"
+msgstr "mcpd 已重载"
+
+msgid "missing"
+msgstr "缺失"
+
+msgid "none"
+msgstr "无"
+
+msgid "ubus object"
+msgstr "ubus 对象（object）"

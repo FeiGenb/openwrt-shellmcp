@@ -1,0 +1,28 @@
+{
+  "version": "1.0",
+  "ubus_object": "network.interface.wan",
+  "summary": "WAN 接口管理:查看连接状态、地址与 DNS,或触发重新拨号",
+  "source": "core",
+  "methods": {
+    "status": {
+      "summary": "获取连接状态、IP 地址、DNS 与 uptime",
+      "readonly": true,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "renew": {
+      "summary": "重新获取 DHCP 租约",
+      "readonly": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    }
+  }
+}
